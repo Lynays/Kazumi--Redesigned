@@ -54,12 +54,13 @@ class _PopularPageState extends State<PopularPage> {
         }
       },
     );
-    _lastBrowseMode = categoryController?.mode;
-    categoryController?.addListener(_onCategoryChanged);
+    _lastBrowseMode = categoryController?.browseState.value.mode;
+    categoryController?.browseState.addListener(_onBrowseStateChanged);
     popularController.attachTrendView();
     if (popularController.currentTag.isEmpty &&
         (categoryController == null ||
-            categoryController!.mode == PopularBrowseMode.home)) {
+            categoryController!.browseState.value.mode ==
+                PopularBrowseMode.home)) {
       _loadTrend();
     }
   }
@@ -68,15 +69,17 @@ class _PopularPageState extends State<PopularPage> {
   void didUpdateWidget(PopularPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.categoryController != widget.categoryController) {
-      oldWidget.categoryController?.removeListener(_onCategoryChanged);
-      _lastBrowseMode = widget.categoryController?.mode;
-      widget.categoryController?.addListener(_onCategoryChanged);
+      oldWidget.categoryController?.browseState.removeListener(
+        _onBrowseStateChanged,
+      );
+      _lastBrowseMode = widget.categoryController?.browseState.value.mode;
+      widget.categoryController?.browseState.addListener(_onBrowseStateChanged);
     }
   }
 
   @override
   void dispose() {
-    categoryController?.removeListener(_onCategoryChanged);
+    categoryController?.browseState.removeListener(_onBrowseStateChanged);
     _tagReactionDisposer();
     popularController.detachTrendView();
     scrollController.removeListener(scrollListener);
@@ -84,8 +87,8 @@ class _PopularPageState extends State<PopularPage> {
     super.dispose();
   }
 
-  void _onCategoryChanged() {
-    final nextMode = categoryController?.mode;
+  void _onBrowseStateChanged() {
+    final nextMode = categoryController?.browseState.value.mode;
     final enteredHome =
         nextMode == PopularBrowseMode.home &&
         _lastBrowseMode != PopularBrowseMode.home;
@@ -119,10 +122,10 @@ class _PopularPageState extends State<PopularPage> {
       return _buildHomeScaffold(context);
     }
 
-    return ListenableBuilder(
-      listenable: cat,
-      builder: (context, _) {
-        switch (cat.mode) {
+    return ValueListenableBuilder<CategoryBrowseState>(
+      valueListenable: cat.browseState,
+      builder: (context, browseState, _) {
+        switch (browseState.mode) {
           case PopularBrowseMode.categoryOverview:
             final isDark = Theme.of(context).brightness == Brightness.dark;
             return Scaffold(
@@ -138,7 +141,7 @@ class _PopularPageState extends State<PopularPage> {
             return LayoutBuilder(
               builder: (_, constraints) => CategoryDetailView(
                 controller: cat,
-                tag: cat.activeTag,
+                tag: browseState.activeTag,
                 viewportWidth: constraints.maxWidth,
                 viewportHeight: constraints.maxHeight,
               ),

@@ -7,6 +7,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kazumi/bean/widget/window_resize_scope.dart';
 import 'package:kazumi/pages/menu/route_visibility.dart';
+import 'package:kazumi/pages/popular/carousel_cruise_activity.dart';
 import 'package:kazumi/pages/popular/category_controller.dart';
 import 'package:kazumi/pages/popular/popular_carousel_floor.dart';
 import 'package:kazumi/pages/popular/popular_carousel_strip.dart';
@@ -45,6 +46,8 @@ class _CategoryOverviewViewState extends State<CategoryOverviewView>
   final Set<String> _resettingTags = <String>{};
   final Set<String> _seededTags = <String>{};
   final Map<String, Timer> _resetTimers = <String, Timer>{};
+  final Map<String, CarouselCruiseScrollActivity> _cruiseActivities =
+      <String, CarouselCruiseScrollActivity>{};
   final Map<String, ValueNotifier<double>> _rowOpacities =
       <String, ValueNotifier<double>>{};
 
@@ -165,6 +168,10 @@ class _CategoryOverviewViewState extends State<CategoryOverviewView>
       timer.cancel();
     }
     _resetTimers.clear();
+    for (final activity in _cruiseActivities.values) {
+      activity.detachForDispose();
+    }
+    _cruiseActivities.clear();
     for (final opacity in _rowOpacities.values) {
       opacity.dispose();
     }
@@ -232,6 +239,7 @@ class _CategoryOverviewViewState extends State<CategoryOverviewView>
       // Only cancel timers during dispose/finalizeTree; defer ValueNotifier
       // resets to a post-frame callback so unmounting rows never trigger
       // ValueListenableBuilder.setState() while the widget tree is locked.
+      _cruiseActivities.remove(tag)?.detachForDispose();
       _resetTimers.remove(tag)?.cancel();
       _resettingTags.remove(tag);
       if (_rowOpacities[tag]?.value != 1.0) {
@@ -241,8 +249,52 @@ class _CategoryOverviewViewState extends State<CategoryOverviewView>
     }
   }
 
+  void _stopRowCruise(String tag) {
+    final activity = _cruiseActivities.remove(tag);
+    activity?.stop();
+  }
+
+  void _stopAllRowCruises() {
+    if (_cruiseActivities.isEmpty) return;
+    final activities = _cruiseActivities.values.toList();
+    _cruiseActivities.clear();
+    for (final activity in activities) {
+      activity.stop();
+    }
+  }
+
+  void _advanceRowCruise(
+    String tag,
+    ScrollController c,
+    double next,
+  ) {
+    var activity = _cruiseActivities[tag];
+    if (activity == null || !activity.isActive) {
+      _cruiseActivities.remove(tag);
+      // Do not interrupt another active scroll (e.g. fling or animateTo).
+      if (c.position.isScrollingNotifier.value) return;
+      activity = startCarouselCruise(
+        c,
+        onDisposed: (ended) {
+          if (identical(_cruiseActivities[tag], ended)) {
+            _cruiseActivities.remove(tag);
+          }
+        },
+      );
+      if (activity == null) {
+        c.jumpTo(next);
+        return;
+      }
+      _cruiseActivities[tag] = activity;
+    }
+    if (!activity.advanceTo(next)) {
+      _stopRowCruise(tag);
+    }
+  }
+
   void _onRowInteractionStart(String tag) {
     _interactingTags.add(tag);
+    _stopRowCruise(tag);
     _cancelRowReset(tag);
   }
 
@@ -299,6 +351,7 @@ class _CategoryOverviewViewState extends State<CategoryOverviewView>
           _visibleTags.add(row.tag);
         } else {
           if (_visibleTags.remove(row.tag)) {
+            _stopRowCruise(row.tag);
             _cancelRowReset(row.tag);
           }
         }
@@ -339,6 +392,7 @@ class _CategoryOverviewViewState extends State<CategoryOverviewView>
         _ticker.stop();
         _lastTick = null;
       }
+      _stopAllRowCruises();
       _cancelAllPendingResets(
         deferOpacityReset: deferOpacityReset || _isInPersistentCallbacks,
       );
@@ -389,6 +443,9 @@ class _CategoryOverviewViewState extends State<CategoryOverviewView>
       if (!_canScrollRow(row) ||
           _interactingTags.contains(tag) ||
           _resettingTags.contains(tag)) {
+        if (_cruiseActivities.containsKey(tag)) {
+          _stopRowCruise(tag);
+        }
         continue;
       }
       final c = row.controller;
@@ -396,9 +453,10 @@ class _CategoryOverviewViewState extends State<CategoryOverviewView>
       final speed = _speeds[row.index % _speeds.length];
       final next = c.offset + speed * dt;
       if (next >= max - 0.5) {
+        _stopRowCruise(tag);
         _startRowReset(tag, c);
       } else {
-        c.jumpTo(next);
+        _advanceRowCruise(tag, c, next);
       }
     }
   }

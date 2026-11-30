@@ -252,15 +252,16 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
     required bool compactPortrait,
     required bool showCloseButton,
   }) {
-    return ListenableBuilder(
-      listenable: _categoryController,
-      builder: (_, _) => CinemaTopBar(
+    return ValueListenableBuilder<CategoryBrowseState>(
+      valueListenable: _categoryController.browseState,
+      child: _buildSearchBar(),
+      builder: (_, browseState, searchBar) => CinemaTopBar(
         isHomeRoute: _selectedIndex == 0,
-        isCategoryActive: _categoryController.isCategoryActive,
-        activeCategoryTag: _categoryController.activeTag,
+        isCategoryActive: browseState.isCategoryActive,
+        activeCategoryTag: browseState.activeTag,
         onSelectHome: _selectHome,
         onSelectCategory: _selectCategory,
-        searchBar: _buildSearchBar(),
+        searchBar: searchBar!,
         compactPortrait: compactPortrait,
         onHistoryTap: compactPortrait ? _handleHistoryTap : null,
         showCloseButton: showCloseButton,

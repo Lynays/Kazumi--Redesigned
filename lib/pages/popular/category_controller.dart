@@ -15,6 +15,79 @@ enum PopularBrowseMode {
   categoryDetail,
 }
 
+/// Immutable navigation snapshot for top-level browse mode and active category tag.
+@immutable
+class CategoryBrowseState {
+  const CategoryBrowseState({
+    required this.mode,
+    required this.activeTag,
+  });
+
+  final PopularBrowseMode mode;
+  final String activeTag;
+
+  bool get isCategoryActive => mode != PopularBrowseMode.home;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CategoryBrowseState &&
+          other.mode == mode &&
+          other.activeTag == activeTag;
+
+  @override
+  int get hashCode => Object.hash(mode, activeTag);
+}
+
+class _DeferredSafeValueNotifier<T> extends ChangeNotifier
+    implements ValueListenable<T> {
+  _DeferredSafeValueNotifier(this._value);
+
+  T _value;
+  bool _disposed = false;
+  bool _deferredNotifyScheduled = false;
+
+  @override
+  T get value => _value;
+
+  void update(T next) {
+    if (_disposed || _value == next) return;
+    _value = next;
+    _notifySafe();
+  }
+
+  bool get _isInPersistentCallbacks {
+    try {
+      return SchedulerBinding.instance.schedulerPhase ==
+          SchedulerPhase.persistentCallbacks;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _notifySafe() {
+    if (_disposed) return;
+    if (_isInPersistentCallbacks) {
+      if (_deferredNotifyScheduled) return;
+      _deferredNotifyScheduled = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        _deferredNotifyScheduled = false;
+        if (!_disposed) {
+          notifyListeners();
+        }
+      });
+      return;
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
+
 /// Raw paginated response for a single category tag fetch.
 @immutable
 class CategoryPageResult {
@@ -118,6 +191,13 @@ class CategoryController extends ChangeNotifier {
   final int _maxConcurrentLoads;
   final int _pageSize;
 
+  final _DeferredSafeValueNotifier<CategoryBrowseState> _browseState =
+      _DeferredSafeValueNotifier<CategoryBrowseState>(
+        const CategoryBrowseState(
+          mode: PopularBrowseMode.home,
+          activeTag: '',
+        ),
+      );
   PopularBrowseMode _mode = PopularBrowseMode.home;
   String _activeTag = '';
   bool _disposed = false;
@@ -142,6 +222,7 @@ class CategoryController extends ChangeNotifier {
       <String, Completer<void>>{};
 
   List<String> get tags => _tags;
+  ValueListenable<CategoryBrowseState> get browseState => _browseState;
   PopularBrowseMode get mode => _mode;
   String get activeTag => _activeTag;
   bool get isCategoryActive => _mode != PopularBrowseMode.home;
@@ -201,11 +282,18 @@ class CategoryController extends ChangeNotifier {
     return _feeds.putIfAbsent(tag, () => CategoryTagFeed(tag: tag));
   }
 
+  void _publishBrowseState() {
+    _browseState.update(
+      CategoryBrowseState(mode: _mode, activeTag: _activeTag),
+    );
+  }
+
   void openHome() {
     if (_mode == PopularBrowseMode.home && _activeTag.isEmpty) return;
     _mode = PopularBrowseMode.home;
     _activeTag = '';
     _priorityTags.clear();
+    _publishBrowseState();
     _notifySafe();
   }
 
@@ -216,6 +304,7 @@ class CategoryController extends ChangeNotifier {
     _mode = PopularBrowseMode.categoryOverview;
     _activeTag = '';
     _priorityTags.clear();
+    _publishBrowseState();
     _notifySafe();
   }
 
@@ -233,6 +322,7 @@ class CategoryController extends ChangeNotifier {
       ..clear()
       ..add(normalized);
     if (changed) {
+      _publishBrowseState();
       _notifySafe();
     }
     final feed = _syncAccelerationMode(normalized);
@@ -585,6 +675,7 @@ class CategoryController extends ChangeNotifier {
       }
     }
     _replacementCompleters.clear();
+    _browseState.dispose();
     super.dispose();
   }
 }
