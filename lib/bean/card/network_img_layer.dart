@@ -19,7 +19,7 @@ class NetworkImgLayer extends StatefulWidget {
     this.fadeOutDuration,
     this.fadeInDuration,
     this.origAspectRatio,
-    this.filterQuality = FilterQuality.high,
+    this.filterQuality = FilterQuality.medium,
     this.color,
     this.colorBlendMode,
     this.borderRadius,
@@ -112,29 +112,34 @@ class _NetworkImgLayerState extends State<NetworkImgLayer> {
 
     final (memCacheWidth, memCacheHeight) =
         _resolveDecodeSize(_cacheSize(context));
+    final image = CachedNetworkImage(
+      imageUrl: imageUrl,
+      width: widget.width,
+      height: widget.height,
+      memCacheWidth: memCacheWidth,
+      memCacheHeight: memCacheHeight,
+      fit: widget.fit,
+      fadeOutDuration:
+          widget.fadeOutDuration ?? const Duration(milliseconds: 120),
+      fadeInDuration:
+          widget.fadeInDuration ?? const Duration(milliseconds: 120),
+      filterQuality: widget.filterQuality,
+      color: widget.color,
+      colorBlendMode: widget.colorBlendMode,
+      errorListener: (e) {
+        KazumiLogger().w("NetworkImage: network image load error", error: e);
+      },
+      errorWidget: (context, url, error) => _placeholder(context),
+      placeholder: (context, url) => _placeholder(context),
+    );
+    final radius = _borderRadius;
+    if (radius == BorderRadius.zero) {
+      return image;
+    }
     return ClipRRect(
       clipBehavior: Clip.antiAlias,
-      borderRadius: _borderRadius,
-      child: CachedNetworkImage(
-        imageUrl: imageUrl,
-        width: widget.width,
-        height: widget.height,
-        memCacheWidth: memCacheWidth,
-        memCacheHeight: memCacheHeight,
-        fit: widget.fit,
-        fadeOutDuration:
-            widget.fadeOutDuration ?? const Duration(milliseconds: 120),
-        fadeInDuration:
-            widget.fadeInDuration ?? const Duration(milliseconds: 120),
-        filterQuality: widget.filterQuality,
-        color: widget.color,
-        colorBlendMode: widget.colorBlendMode,
-        errorListener: (e) {
-          KazumiLogger().w("NetworkImage: network image load error", error: e);
-        },
-        errorWidget: (context, url, error) => _placeholder(context),
-        placeholder: (context, url) => _placeholder(context),
-      ),
+      borderRadius: radius,
+      child: image,
     );
   }
 
@@ -187,16 +192,18 @@ class _NetworkImgLayerState extends State<NetworkImgLayer> {
     final width = widget.width;
     final height = widget.height;
     final type = widget.type;
+    final radius = _borderRadius;
+    final hasRadius = radius != BorderRadius.zero;
     return Container(
       width: width,
       height: height,
-      clipBehavior: Clip.antiAlias,
+      clipBehavior: hasRadius ? Clip.antiAlias : Clip.none,
       decoration: BoxDecoration(
         color: Theme.of(context)
             .colorScheme
             .onInverseSurface
             .withValues(alpha: 0.4),
-        borderRadius: _borderRadius,
+        borderRadius: hasRadius ? radius : null,
       ),
       child: type == 'bg'
           ? const SizedBox()
@@ -207,8 +214,9 @@ class _NetworkImgLayerState extends State<NetworkImgLayer> {
                     : 'assets/images/loading.png',
                 width: width,
                 height: height,
-                cacheWidth: width.cacheSize(context),
-                cacheHeight: height.cacheSize(context),
+                fit: type == 'avatar' ? BoxFit.cover : BoxFit.contain,
+                // Decode placeholders once globally so resizing never re-decodes them.
+                cacheWidth: 160,
               ),
             ),
     );

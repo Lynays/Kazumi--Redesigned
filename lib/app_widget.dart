@@ -14,8 +14,9 @@ import 'package:window_manager/window_manager.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
 import 'package:kazumi/bean/dialog/exit_confirmation_dialog.dart';
 import 'package:kazumi/bean/settings/theme_provider.dart';
+import 'package:kazumi/bean/settings/visual_effects_config.dart';
+import 'package:kazumi/bean/widget/window_resize_scope.dart';
 import 'package:kazumi/navigation.dart';
-import 'package:kazumi/utils/constants.dart';
 import 'package:kazumi/utils/device.dart';
 import 'package:kazumi/utils/theme.dart';
 
@@ -102,21 +103,24 @@ class _AppWidgetState extends State<AppWidget>
       GStorage.getSetting(SettingsKeys.useSystemFont),
       notify: false,
     );
+    themeProvider.setVisualEffects(VisualEffectsConfig.fromStorage());
 
-    final color = _storedThemeColor();
-    final oledEnhance = GStorage.getSetting(SettingsKeys.oledEnhance);
-    final defaultDarkTheme = _buildAppTheme(
-      brightness: Brightness.dark,
-      color: color,
-      fontFamily: themeProvider.currentFontFamily,
+    final customColor = resolveCustomThemeColor(
+      GStorage.getSetting(SettingsKeys.themeColor),
     );
+    final oledEnhance = GStorage.getSetting(SettingsKeys.oledEnhance);
     themeProvider.setTheme(
-      _buildAppTheme(
+      buildAppTheme(
         brightness: Brightness.light,
-        color: color,
+        customColor: customColor,
         fontFamily: themeProvider.currentFontFamily,
       ),
-      oledEnhance ? oledDarkTheme(defaultDarkTheme) : defaultDarkTheme,
+      buildAppTheme(
+        brightness: Brightness.dark,
+        customColor: customColor,
+        fontFamily: themeProvider.currentFontFamily,
+        oledEnhance: oledEnhance,
+      ),
       notify: false,
     );
   }
@@ -127,32 +131,6 @@ class _AppWidgetState extends State<AppWidget>
       'light' => ThemeMode.light,
       _ => ThemeMode.system,
     };
-  }
-
-  Color _storedThemeColor() {
-    final defaultThemeColor = GStorage.getSetting(SettingsKeys.themeColor);
-    if (defaultThemeColor == 'default') {
-      return Colors.green;
-    }
-    return Color(int.parse(defaultThemeColor, radix: 16));
-  }
-
-  ThemeData _buildAppTheme({
-    required Brightness brightness,
-    required String? fontFamily,
-    Color? color,
-    ColorScheme? colorScheme,
-  }) {
-    return ThemeData(
-      useMaterial3: true,
-      fontFamily: fontFamily,
-      brightness: brightness,
-      colorSchemeSeed: color,
-      colorScheme: colorScheme,
-      progressIndicatorTheme: progressIndicatorTheme2024,
-      sliderTheme: sliderTheme2024,
-      pageTransitionsTheme: pageTransitionsTheme2024,
-    );
   }
 
   void _syncWindowsTitleBarBrightness(ThemeProvider themeProvider) {
@@ -264,22 +242,20 @@ class _AppWidgetState extends State<AppWidget>
         final useDynamicColor =
             themeProvider.useDynamicColor && theme != null && darkTheme != null;
         final lightTheme = useDynamicColor
-            ? _buildAppTheme(
+            ? buildAppTheme(
                 brightness: Brightness.light,
                 colorScheme: theme,
                 fontFamily: themeProvider.currentFontFamily,
               )
             : themeProvider.light;
-        final dynamicDarkTheme = useDynamicColor
-            ? _buildAppTheme(
+        final effectiveDarkTheme = useDynamicColor
+            ? buildAppTheme(
                 brightness: Brightness.dark,
                 colorScheme: darkTheme,
                 fontFamily: themeProvider.currentFontFamily,
+                oledEnhance: oledEnhance,
               )
             : themeProvider.dark;
-        final effectiveDarkTheme = useDynamicColor && oledEnhance
-            ? oledDarkTheme(dynamicDarkTheme)
-            : dynamicDarkTheme;
 
         return MaterialApp.router(
           title: "Kazumi",
@@ -295,6 +271,16 @@ class _AppWidgetState extends State<AppWidget>
           themeMode: themeProvider.themeMode,
           scaffoldMessengerKey: rootScaffoldMessengerKey,
           routerConfig: ModularApp.routerConfigOf(context),
+          builder: (context, child) => WindowResizeScope(
+            child: ValueListenableBuilder<VisualEffectsConfig>(
+              valueListenable: themeProvider.visualEffects,
+              builder: (context, effects, innerChild) => VisualEffectsScope(
+                config: effects,
+                child: innerChild ?? const SizedBox.shrink(),
+              ),
+              child: child,
+            ),
+          ),
         );
       },
     );

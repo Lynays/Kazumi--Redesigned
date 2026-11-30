@@ -1,34 +1,54 @@
-import 'dart:ui';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:flutter_modular/flutter_modular.dart';
-import 'package:kazumi/bean/widget/bangumi_mirror_error_widget.dart';
-import 'package:kazumi/bean/widget/kazumi_menu.dart';
-import 'package:kazumi/modules/bangumi/bangumi_item.dart';
-import 'package:kazumi/pages/popular/popular_controller.dart';
-import 'package:kazumi/bean/card/bangumi_card.dart';
-import 'package:kazumi/utils/constants.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
-import 'package:window_manager/window_manager.dart';
+import 'package:kazumi/bean/card/bangumi_card.dart';
+import 'package:kazumi/bean/widget/bangumi_mirror_error_widget.dart';
+import 'package:kazumi/bean/widget/empty_state_widget.dart';
+import 'package:kazumi/bean/widget/state_presentation.dart';
+import 'package:kazumi/modules/bangumi/bangumi_item.dart';
+import 'package:kazumi/pages/popular/category_controller.dart';
+import 'package:kazumi/pages/popular/category_detail_view.dart';
+import 'package:kazumi/pages/popular/category_overview_view.dart';
+import 'package:kazumi/pages/popular/popular_controller.dart';
+import 'package:kazumi/pages/popular/popular_dashboard.dart';
 import 'package:kazumi/services/logging/logger.dart';
-import 'package:kazumi/services/platform/desktop_window_config.dart';
-import 'package:kazumi/bean/appbar/drag_to_move_bar.dart' as dtb;
-import 'package:kazumi/utils/device.dart';
+import 'package:kazumi/utils/constants.dart';
+import 'package:mobx/mobx.dart';
 
 class PopularPage extends StatefulWidget {
   const PopularPage({
     super.key,
     required this.controller,
+    this.categoryController,
   });
 
   final PopularController controller;
+  final CategoryController? categoryController;
 
   @override
   State<PopularPage> createState() => _PopularPageState();
 }
 
 class _PopularPageState extends State<PopularPage> {
+  static const double _progressHeight = 4;
+
   late final ScrollController scrollController;
+  late ReactionDisposer _tagReactionDisposer;
+  PopularBrowseMode? _lastBrowseMode;
+
   PopularController get popularController => widget.controller;
+  CategoryController? get categoryController => widget.categoryController;
+
+  ReactionDisposer _bindTagReaction() => reaction<String>(
+    (_) => popularController.currentTag,
+    (_) {
+      popularController.scrollOffset = 0.0;
+      if (scrollController.hasClients) {
+        scrollController.jumpTo(0);
+      }
+    },
+  );
 
   @override
   void initState() {
@@ -37,98 +57,247 @@ class _PopularPageState extends State<PopularPage> {
       initialScrollOffset: popularController.scrollOffset,
     );
     scrollController.addListener(scrollListener);
-    if (popularController.trendList.isEmpty) {
-      popularController.queryBangumiByTrend();
+    _tagReactionDisposer = _bindTagReaction();
+    _lastBrowseMode = categoryController?.browseState.value.mode;
+    categoryController?.browseState.addListener(_onBrowseStateChanged);
+    popularController.attachTrendView();
+    if (popularController.currentTag.isEmpty &&
+        (categoryController == null ||
+            categoryController!.browseState.value.mode ==
+                PopularBrowseMode.home)) {
+      unawaited(popularController.ensureTrendLoaded());
     }
   }
 
   @override
-  void dispose() {
-    scrollController.removeListener(scrollListener);
-    scrollController.dispose();
-    super.dispose();
-  }
-
-  void scrollListener() {
-    popularController.scrollOffset = scrollController.offset;
-    if (scrollController.position.pixels >=
-            scrollController.position.maxScrollExtent - 200 &&
-        !popularController.isLoadingMore) {
-      KazumiLogger()
-          .i('PopularPageController: Fetching next recommendation batch');
-      if (popularController.currentTag != '') {
-        popularController.queryBangumiByTag();
-      } else {
-        popularController.queryBangumiByTrend();
+  void didUpdateWidget(PopularPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.categoryController != widget.categoryController) {
+      oldWidget.categoryController?.browseState.removeListener(
+        _onBrowseStateChanged,
+      );
+      _lastBrowseMode = widget.categoryController?.browseState.value.mode;
+      widget.categoryController?.browseState.addListener(_onBrowseStateChanged);
+    }
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.detachTrendView();
+      _tagReactionDisposer();
+      _tagReactionDisposer = _bindTagReaction();
+      widget.controller.attachTrendView();
+      if (widget.controller.currentTag.isEmpty &&
+          (widget.categoryController == null ||
+              widget.categoryController!.browseState.value.mode ==
+                  PopularBrowseMode.home)) {
+        unawaited(widget.controller.ensureTrendLoaded());
       }
     }
   }
 
   @override
+  void dispose() {
+    categoryController?.browseState.removeListener(_onBrowseStateChanged);
+    _tagReactionDisposer();
+    popularController.detachTrendView();
+    scrollController.removeListener(scrollListener);
+    scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onBrowseStateChanged() {
+    final nextMode = categoryController?.browseState.value.mode;
+    final enteredHome =
+        nextMode == PopularBrowseMode.home &&
+        _lastBrowseMode != PopularBrowseMode.home;
+    _lastBrowseMode = nextMode;
+    if (enteredHome && popularController.currentTag.isEmpty) {
+      unawaited(popularController.ensureTrendLoaded());
+    }
+  }
+
+  void scrollListener() {
+    popularController.scrollOffset = scrollController.offset;
+    if (popularController.currentTag.isNotEmpty &&
+        scrollController.position.pixels >=
+            scrollController.position.maxScrollExtent - 200 &&
+        !popularController.isLoadingMore) {
+      KazumiLogger().i(
+        'PopularPageController: Fetching next recommendation batch',
+      );
+      popularController.queryBangumiByTag();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: CustomScrollView(
-        controller: scrollController,
-        slivers: [
-          buildSliverAppBar(),
-          SliverToBoxAdapter(
-            child: Observer(
-              builder: (_) => AnimatedOpacity(
-                opacity: popularController.isLoadingMore ? 1.0 : 0.0,
-                duration: const Duration(milliseconds: 300),
-                child: popularController.isLoadingMore
-                    ? const LinearProgressIndicator(minHeight: 4)
-                    : const SizedBox(height: 4),
+    final cat = categoryController;
+    if (cat == null) {
+      return _buildHomeScaffold(context);
+    }
+
+    return ValueListenableBuilder<CategoryBrowseState>(
+      valueListenable: cat.browseState,
+      builder: (context, browseState, _) {
+        switch (browseState.mode) {
+          case PopularBrowseMode.categoryOverview:
+            final isDark = Theme.of(context).brightness == Brightness.dark;
+            return Scaffold(
+              backgroundColor: isDark ? Colors.transparent : null,
+              body: LayoutBuilder(
+                builder: (_, constraints) => CategoryOverviewView(
+                  controller: cat,
+                  viewportHeight: constraints.maxHeight,
+                ),
               ),
-            ),
-          ),
-          SliverPadding(
-              padding: const EdgeInsets.fromLTRB(
-                  StyleString.cardSpace, 0, StyleString.cardSpace, 0),
-              sliver: Observer(builder: (_) {
-                if (popularController.isTimeOut) {
-                  return SliverToBoxAdapter(
-                    child: SizedBox(
-                      height: 400,
-                      child: BangumiMirrorErrorWidget(
-                        onRetry: () {
-                          if (popularController.trendList.isEmpty) {
-                            popularController.queryBangumiByTrend();
-                          } else {
-                            popularController.queryBangumiByTag();
-                          }
-                        },
-                        onSettingsReturned: () {
-                          if (mounted) {
-                            setState(() {});
-                          }
-                        },
-                      ),
-                    ),
-                  );
-                }
-                return contentGrid(
-                  (popularController.currentTag == '')
-                      ? popularController.trendList
-                      : popularController.bangumiList,
-                );
-              })),
-        ],
+            );
+          case PopularBrowseMode.categoryDetail:
+            return LayoutBuilder(
+              builder: (_, constraints) => CategoryDetailView(
+                controller: cat,
+                tag: browseState.activeTag,
+                viewportWidth: constraints.maxWidth,
+                viewportHeight: constraints.maxHeight,
+              ),
+            );
+          case PopularBrowseMode.home:
+            return _buildHomeScaffold(context);
+        }
+      },
+    );
+  }
+
+  Widget _buildHomeScaffold(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Scaffold(
+      backgroundColor: isDark ? Colors.transparent : null,
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final viewportWidth = constraints.maxWidth;
+          final viewportHeight = constraints.maxHeight - _progressHeight;
+          return CustomScrollView(
+            controller: scrollController,
+            slivers: [
+              SliverToBoxAdapter(
+                child: Observer(
+                  builder: (_) => AnimatedOpacity(
+                    opacity: popularController.isLoadingMore ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 300),
+                    child: popularController.isLoadingMore
+                        ? const LinearProgressIndicator(
+                            minHeight: _progressHeight,
+                          )
+                        : const SizedBox(height: _progressHeight),
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
+                  StyleString.cardSpace,
+                  0,
+                  StyleString.cardSpace,
+                  0,
+                ),
+                sliver: Observer(
+                  builder: (observerContext) => _buildResults(
+                    observerContext,
+                    viewportWidth,
+                    viewportHeight,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => scrollController.animateTo(0,
-            duration: const Duration(milliseconds: 350), curve: Curves.easeOut),
-        child: const Icon(Icons.arrow_upward),
+      floatingActionButton: Observer(
+        builder: (_) {
+          if (popularController.currentTag.isEmpty) {
+            return const SizedBox.shrink();
+          }
+          return FloatingActionButton(
+            onPressed: () => scrollController.animateTo(
+              0,
+              duration: const Duration(milliseconds: 350),
+              curve: Curves.easeOut,
+            ),
+            child: const Icon(Icons.arrow_upward),
+          );
+        },
       ),
     );
   }
 
-  Widget contentGrid(List<BangumiItem> bangumiList) {
+  Widget _buildResults(
+    BuildContext observerContext,
+    double viewportWidth,
+    double viewportHeight,
+  ) {
+    if (popularController.isTimeOut) {
+      return SliverToBoxAdapter(
+        child: SizedBox(
+          height: 400,
+          child: BangumiMirrorErrorWidget(
+            onRetry: () {
+              if (popularController.currentTag.isEmpty) {
+                unawaited(popularController.ensureTrendLoaded());
+              } else {
+                unawaited(popularController.queryBangumiByTag());
+              }
+            },
+            onSettingsReturned: () {
+              if (mounted) {
+                setState(() {});
+              }
+            },
+          ),
+        ),
+      );
+    }
+    if (popularController.currentTag.isNotEmpty) {
+      return contentGrid(
+        observerContext,
+        popularController.bangumiList,
+        viewportWidth,
+      );
+    }
+    if (popularController.isTrendEmpty) {
+      return SliverFillRemaining(
+        hasScrollBody: false,
+        child: GeneralEmptyState(
+          icon: Icons.live_tv_outlined,
+          title: '暂无热门推荐',
+          actions: [
+            StateActionButton.tonal(
+              onPressed: () => unawaited(
+                popularController.queryBangumiByTrend(type: 'init'),
+              ),
+              icon: Icons.refresh_rounded,
+              text: '刷新',
+            ),
+          ],
+        ),
+      );
+    }
+    return SliverToBoxAdapter(
+      child: PopularDashboard(
+        sections: popularController.popularSections,
+        viewportHeight: viewportHeight,
+      ),
+    );
+  }
+
+  Widget contentGrid(
+    BuildContext gridContext,
+    List<BangumiItem> bangumiList,
+    double viewportWidth,
+  ) {
+    final availableWidth = viewportWidth.isFinite && viewportWidth > 0
+        ? viewportWidth
+        : 0.0;
     int crossCount = 3;
-    if (MediaQuery.sizeOf(context).width > LayoutBreakpoint.compact['width']!) {
+    if (availableWidth > LayoutBreakpoint.compact['width']!) {
       crossCount = 5;
     }
-    if (MediaQuery.sizeOf(context).width > LayoutBreakpoint.medium['width']!) {
+    if (availableWidth > LayoutBreakpoint.medium['width']!) {
       crossCount = 6;
     }
     return SliverPadding(
@@ -142,134 +311,15 @@ class _PopularPageState extends State<PopularPage> {
           // 列数
           crossAxisCount: crossCount,
           mainAxisExtent:
-              MediaQuery.of(context).size.width / crossCount / 0.65 +
-                  MediaQuery.textScalerOf(context).scale(32.0),
+              availableWidth / crossCount / 0.65 +
+              MediaQuery.textScalerOf(gridContext).scale(32.0),
         ),
-        delegate: SliverChildBuilderDelegate(
-          (BuildContext context, int index) {
-            return bangumiList.isNotEmpty
-                ? BangumiCardV(bangumiItem: bangumiList[index])
-                : null;
-          },
-          childCount: bangumiList.isNotEmpty ? bangumiList.length : 10,
-        ),
+        delegate: SliverChildBuilderDelegate((BuildContext context, int index) {
+          return bangumiList.isNotEmpty
+              ? BangumiCardV(bangumiItem: bangumiList[index])
+              : null;
+        }, childCount: bangumiList.isNotEmpty ? bangumiList.length : 10),
       ),
     );
-  }
-
-  Widget buildSliverAppBar() {
-    final theme = Theme.of(context);
-    return SliverAppBar(
-      pinned: true,
-      stretch: true,
-      expandedHeight: 120,
-      elevation: 0,
-      titleSpacing: 0,
-      centerTitle: false,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      actions: buildActions(),
-      title: null,
-      flexibleSpace: SafeArea(
-        child: dtb.DragToMoveArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final double maxExtent = 120 - MediaQuery.of(context).padding.top;
-              final t = (1 -
-                  ((constraints.maxHeight - kToolbarHeight) /
-                          (maxExtent - kToolbarHeight))
-                      .clamp(0.0, 1.0));
-              // 字重收缩后为 w500，展开时为 w700
-              final fontWeight = t < 0.5 ? FontWeight.w700 : FontWeight.w500;
-              final fontSize = lerpDouble(28, 20, t)!;
-              return Align(
-                alignment: Alignment.centerLeft,
-                child: Padding(
-                  padding: const EdgeInsets.only(
-                      left: 16, top: 8, bottom: 8, right: 60),
-                  child: SizedBox(
-                    height: 44,
-                    child: Observer(
-                      builder: (_) {
-                        final bool isTrend = popularController.currentTag == '';
-                        return KazumiMenuButton(
-                          animated: true,
-                          style: const MenuStyle(
-                            maximumSize: WidgetStatePropertyAll(Size(240, 350)),
-                          ),
-                          menuChildren: [
-                            for (final tag in ['', ...defaultAnimeTags])
-                              KazumiMenuItem(
-                                label: tag.isEmpty ? '热门番组' : tag,
-                                selected: tag == popularController.currentTag,
-                                onPressed: () => _selectTag(tag),
-                              ),
-                          ],
-                          builder: (context, toggle) => InkWell(
-                            borderRadius: BorderRadius.circular(8),
-                            onTap: toggle,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  isTrend ? '热门番组' : popularController.currentTag,
-                                  style: theme.textTheme.headlineMedium!.copyWith(
-                                    fontWeight: fontWeight,
-                                    fontSize: fontSize,
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                                Icon(Icons.keyboard_arrow_down,
-                                    size: fontSize, color: theme.iconTheme.color),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      ),
-    );
-  }
-
-  List<Widget> buildActions() {
-    return <Widget>[
-      if (MediaQuery.of(context).orientation == Orientation.portrait)
-        IconButton(
-          tooltip: '搜索',
-          onPressed: () => context.pushNamed('/search/'),
-          icon: const Icon(Icons.search),
-        ),
-      IconButton(
-        tooltip: '历史记录',
-        onPressed: () => context.pushNamed('/settings/history/'),
-        icon: const Icon(Icons.history),
-      ),
-      if (isDesktop() && !DesktopWindowConfig.showWindowButton)
-        IconButton(
-          tooltip: '退出',
-          onPressed: () => windowManager.close(),
-          icon: const Icon(Icons.close),
-        ),
-    ];
-  }
-
-  Future<void> _selectTag(String selected) async {
-    if (!mounted || selected == popularController.currentTag) return;
-    scrollController.animateTo(0,
-        duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
-    popularController.setCurrentTag(selected);
-    if (selected.isEmpty) {
-      popularController.clearBangumiList();
-      if (popularController.trendList.isEmpty) {
-        await popularController.queryBangumiByTrend();
-      }
-    } else {
-      await popularController.queryBangumiByTag(type: 'init');
-    }
   }
 }

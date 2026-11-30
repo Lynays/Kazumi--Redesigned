@@ -5,12 +5,50 @@ import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 
 // 视频卡片 - 垂直布局
 class BangumiCardV extends StatelessWidget {
-  const BangumiCardV({super.key, required this.bangumiItem});
+  const BangumiCardV({
+    super.key,
+    required this.bangumiItem,
+    this.coverWidth,
+    this.coverHeight,
+  });
 
   final BangumiItem bangumiItem;
+  final double? coverWidth;
+  final double? coverHeight;
+
+  String get _coverUrl {
+    for (final key in const ['large', 'common', 'medium', 'small', 'grid']) {
+      final url = bangumiItem.images[key]?.trim() ?? '';
+      if (url.isNotEmpty) return url;
+    }
+    return '';
+  }
+
+  Widget _buildCoverImage(double width, double height) {
+    return Hero(
+      transitionOnUserGestures: true,
+      flightShuttleBuilder: NetworkImgLayer.heroFlightShuttleBuilder,
+      tag: bangumiItem.id,
+      child: NetworkImgLayer(
+        src: _coverUrl,
+        width: width,
+        height: height,
+        fadeOutDuration: Duration.zero,
+        fadeInDuration: const Duration(milliseconds: 80),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final hasKnownCoverSize =
+        coverWidth != null &&
+        coverHeight != null &&
+        coverWidth!.isFinite &&
+        coverHeight!.isFinite &&
+        coverWidth! > 0 &&
+        coverHeight! > 0;
+
     return Card(
       elevation: 0,
       clipBehavior: Clip.antiAlias,
@@ -22,18 +60,14 @@ class BangumiCardV extends StatelessWidget {
           children: [
             AspectRatio(
               aspectRatio: 0.65,
-              child: LayoutBuilder(
-                builder: (context, constraints) => Hero(
-                  transitionOnUserGestures: true,
-                  flightShuttleBuilder: NetworkImgLayer.heroFlightShuttleBuilder,
-                  tag: bangumiItem.id,
-                  child: NetworkImgLayer(
-                    src: bangumiItem.images['large'] ?? '',
-                    width: constraints.maxWidth,
-                    height: constraints.maxHeight,
-                  ),
-                ),
-              ),
+              child: hasKnownCoverSize
+                  ? _buildCoverImage(coverWidth!, coverHeight!)
+                  : LayoutBuilder(
+                      builder: (context, constraints) => _buildCoverImage(
+                        constraints.maxWidth,
+                        constraints.maxHeight,
+                      ),
+                    ),
             ),
             BangumiContent(bangumiItem: bangumiItem),
           ],
@@ -50,35 +84,25 @@ class BangumiContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ts = MediaQuery.textScalerOf(context);
+    final textScaler = MediaQuery.textScalerOf(context).clamp(
+      maxScaleFactor: 1.1,
+    );
+    final style = DefaultTextStyle.of(context).style.copyWith(
+          fontWeight: FontWeight.w500,
+          letterSpacing: 0.3,
+        );
 
     return Expanded(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(5, 3, 5, 1),
-        child: LayoutBuilder(builder: (context, constraints) {
-          final style = DefaultTextStyle.of(context).style.copyWith(
-            fontWeight: FontWeight.w500,
-            letterSpacing: 0.3,
-          );
-          final textScaler = ts.clamp(maxScaleFactor: 1.1);
-          final painter = TextPainter(
-            text: TextSpan(text: bangumiItem.nameCn, style: style),
-            textDirection: Directionality.of(context),
-            textScaler: textScaler,
-          );
-          final lines = (constraints.maxHeight / painter.preferredLineHeight)
-              .floor()
-              .clamp(1, 3);
-          painter.dispose();
-          return Text(
-            bangumiItem.nameCn,
-            textAlign: TextAlign.start,
-            style: style,
-            textScaler: textScaler,
-            maxLines: lines,
-            overflow: TextOverflow.ellipsis,
-          );
-        }),
+        child: Text(
+          bangumiItem.nameCn,
+          textAlign: TextAlign.start,
+          style: style,
+          textScaler: textScaler,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
       ),
     );
   }
