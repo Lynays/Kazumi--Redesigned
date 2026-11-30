@@ -424,6 +424,94 @@ void main() {
         controller.dispose();
       },
     );
+
+    test(
+      'browseState notifies atomically on mode/tag changes and stays silent on feed loading/data updates',
+      () async {
+        final gate = Completer<CategoryPageResult>();
+        final controller = CategoryController(
+          mirrorEnabledProvider: () => true,
+          pageFetcher: ({
+            required tag,
+            required limit,
+            required offset,
+            required useMirror,
+          }) {
+            if (offset == 0) {
+              return Future<CategoryPageResult>.value(
+                CategoryPageResult(
+                  items: List.generate(limit, (i) => _item(i + 1)),
+                  rawCount: limit,
+                  failed: false,
+                ),
+              );
+            }
+            return gate.future;
+          },
+        );
+
+        final browseSnapshots = <CategoryBrowseState>[];
+        var controllerNotifications = 0;
+        controller.browseState.addListener(
+          () => browseSnapshots.add(controller.browseState.value),
+        );
+        controller.addListener(() => controllerNotifications++);
+
+        controller.openCategoryOverview();
+        controller.openCategoryDetail('日常');
+        await Future<void>.delayed(Duration.zero);
+
+        expect(browseSnapshots, const [
+          CategoryBrowseState(
+            mode: PopularBrowseMode.categoryOverview,
+            activeTag: '',
+          ),
+          CategoryBrowseState(
+            mode: PopularBrowseMode.categoryDetail,
+            activeTag: '日常',
+          ),
+        ]);
+
+        // Starting pagination, finishing, failing, and retrying must NOT notify browseState.
+        final browseBeforePagination = browseSnapshots.length;
+        final controllerBeforePagination = controllerNotifications;
+
+        final page2Future = controller.loadMoreDetail('日常');
+        expect(browseSnapshots.length, browseBeforePagination);
+        expect(controllerNotifications, greaterThan(controllerBeforePagination));
+
+        gate.complete(
+          const CategoryPageResult(
+            items: <BangumiItem>[],
+            rawCount: 0,
+            failed: true,
+          ),
+        );
+        await page2Future;
+        expect(browseSnapshots.length, browseBeforePagination);
+
+        // Switching directly to another detail tag emits one atomic snapshot.
+        controller.openCategoryDetail('奇幻');
+        expect(browseSnapshots.length, browseBeforePagination + 1);
+        expect(
+          browseSnapshots.last,
+          const CategoryBrowseState(
+            mode: PopularBrowseMode.categoryDetail,
+            activeTag: '奇幻',
+          ),
+        );
+
+        // Returning to overview and home updates browseState once per transition.
+        expect(controller.handleBack(), isTrue);
+        expect(controller.handleBack(), isTrue);
+        expect(browseSnapshots.last, const CategoryBrowseState(
+          mode: PopularBrowseMode.home,
+          activeTag: '',
+        ));
+
+        controller.dispose();
+      },
+    );
   });
 }
 

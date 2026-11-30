@@ -158,41 +158,58 @@ class PopularCarouselStrip extends StatelessWidget {
                             ),
                           );
                         }
+                        final halfGap = gap / 2.0;
+                        assert(
+                          sidePadding >= halfGap,
+                          'sidePadding ($sidePadding) must be >= gap / 2 ($halfGap)',
+                        );
+                        final listHorizontalPadding = math.max(
+                          0.0,
+                          sidePadding - halfGap,
+                        );
                         return SizedBox(
                           width: viewportWidth,
                           child: _viewportFade(
                             fadeColor,
                             ScrollConfiguration(
                               behavior: const _StripScrollBehavior(),
-                              child: ListView.custom(
-                                controller: controller,
-                                scrollDirection: Axis.horizontal,
-                                scrollCacheExtent:
-                                    const ScrollCacheExtent.pixels(80.0),
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: sidePadding,
-                                  vertical: vPad,
-                                ),
-                                itemExtentBuilder: (i, _) =>
-                                    i.isEven ? posterW : gap,
-                                semanticChildCount: items.length,
-                                childrenDelegate: _StripItemsDelegate(
-                                  (_, i) => i.isOdd
-                                      ? const SizedBox.shrink()
-                                      : _StripCard(
-                                          item: items[i ~/ 2],
+                              child: _SliverCountRelayoutTrigger(
+                                itemCount: items.length,
+                                child: ListView.custom(
+                                  controller: controller,
+                                  scrollDirection: Axis.horizontal,
+                                  scrollCacheExtent:
+                                      const ScrollCacheExtent.pixels(80.0),
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: listHorizontalPadding,
+                                    vertical: vPad,
+                                  ),
+                                  itemExtent: posterW + gap,
+                                  semanticChildCount: items.length,
+                                  childrenDelegate: _StripItemsDelegate(
+                                    (_, i) => Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: halfGap,
+                                      ),
+                                      child: IndexedSemantics(
+                                        index: i,
+                                        child: _StripCard(
+                                          item: items[i],
                                           posterSize: Size(posterW, posterH),
                                           reflectHeight: reflectH,
                                           compact: compact,
                                           titleStyle: cardTitleStyle,
                                         ),
-                                  items: items,
-                                  posterWidth: posterW,
-                                  posterHeight: posterH,
-                                  reflectHeight: reflectH,
-                                  compact: compact,
-                                  titleStyle: cardTitleStyle,
-                                  gap: gap,
+                                      ),
+                                    ),
+                                    items: items,
+                                    posterWidth: posterW,
+                                    posterHeight: posterH,
+                                    reflectHeight: reflectH,
+                                    compact: compact,
+                                    titleStyle: cardTitleStyle,
+                                    gap: gap,
+                                  ),
                                 ),
                               ),
                             ),
@@ -208,6 +225,48 @@ class PopularCarouselStrip extends StatelessWidget {
   }
 }
 
+class _SliverCountRelayoutTrigger extends SingleChildRenderObjectWidget {
+  const _SliverCountRelayoutTrigger({
+    required this.itemCount,
+    required super.child,
+  });
+
+  final int itemCount;
+
+  @override
+  _RenderSliverCountRelayoutTrigger createRenderObject(BuildContext context) =>
+      _RenderSliverCountRelayoutTrigger(itemCount: itemCount);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSliverCountRelayoutTrigger renderObject,
+  ) {
+    renderObject.itemCount = itemCount;
+  }
+}
+
+class _RenderSliverCountRelayoutTrigger extends RenderProxyBox {
+  _RenderSliverCountRelayoutTrigger({required int itemCount})
+    : _itemCount = itemCount;
+
+  int _itemCount;
+
+  set itemCount(int value) {
+    if (_itemCount == value) return;
+    _itemCount = value;
+    _markFixedExtentSliversDirty(this);
+  }
+
+  static void _markFixedExtentSliversDirty(RenderObject node) {
+    if (node is RenderSliverFixedExtentBoxAdaptor) {
+      node.markNeedsLayout();
+      return;
+    }
+    node.visitChildren(_markFixedExtentSliversDirty);
+  }
+}
+
 class _StripItemsDelegate extends SliverChildBuilderDelegate {
   _StripItemsDelegate(
     super.builder, {
@@ -217,13 +276,8 @@ class _StripItemsDelegate extends SliverChildBuilderDelegate {
     required this.reflectHeight,
     required this.compact,
     required this.titleStyle,
-    required double gap,
-  }) : _scrollExtent =
-           items.length * posterWidth + (items.length - 1) * gap,
-       super(
-         childCount: items.length * 2 - 1,
-         semanticIndexCallback: (_, index) => index.isEven ? index ~/ 2 : null,
-       );
+    required this.gap,
+  }) : super(childCount: items.length, addSemanticIndexes: false);
 
   final List<BangumiItem> items;
   final double posterWidth;
@@ -231,16 +285,7 @@ class _StripItemsDelegate extends SliverChildBuilderDelegate {
   final double reflectHeight;
   final bool compact;
   final TextStyle? titleStyle;
-  final double _scrollExtent;
-
-  // With alternating extents, Flutter can still estimate the unseen tail.
-  @override
-  double estimateMaxScrollOffset(
-    int firstIndex,
-    int lastIndex,
-    double leadingScrollOffset,
-    double trailingScrollOffset,
-  ) => _scrollExtent;
+  final double gap;
 
   @override
   bool shouldRebuild(covariant _StripItemsDelegate oldDelegate) =>
@@ -249,7 +294,8 @@ class _StripItemsDelegate extends SliverChildBuilderDelegate {
       posterHeight != oldDelegate.posterHeight ||
       reflectHeight != oldDelegate.reflectHeight ||
       compact != oldDelegate.compact ||
-      titleStyle != oldDelegate.titleStyle;
+      titleStyle != oldDelegate.titleStyle ||
+      gap != oldDelegate.gap;
 }
 
 class _StripInteractionShell extends StatefulWidget {
@@ -268,13 +314,15 @@ class _StripInteractionShell extends StatefulWidget {
 }
 
 class _StripInteractionShellState extends State<_StripInteractionShell> {
+  final Set<int> _activePointers = <int>{};
   bool _scrolling = false;
   bool _hovering = false;
   bool _focused = false;
   bool _active = false;
 
   void _sync() {
-    final next = _scrolling || _hovering || _focused;
+    final next =
+        _activePointers.isNotEmpty || _scrolling || _hovering || _focused;
     if (next == _active) return;
     _active = next;
     (next ? widget.onStart : widget.onEnd)();
@@ -297,16 +345,22 @@ class _StripInteractionShellState extends State<_StripInteractionShell> {
 
   @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      onEnter: (_) => _update(() => _hovering = true),
-      onExit: (_) => _update(() => _hovering = false),
-      child: Focus(
-        skipTraversal: true,
-        canRequestFocus: false,
-        onFocusChange: (v) => _update(() => _focused = v),
-        child: NotificationListener<ScrollNotification>(
-          onNotification: _onScroll,
-          child: widget.child,
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (e) => _update(() => _activePointers.add(e.pointer)),
+      onPointerUp: (e) => _update(() => _activePointers.remove(e.pointer)),
+      onPointerCancel: (e) => _update(() => _activePointers.remove(e.pointer)),
+      child: MouseRegion(
+        onEnter: (_) => _update(() => _hovering = true),
+        onExit: (_) => _update(() => _hovering = false),
+        child: Focus(
+          skipTraversal: true,
+          canRequestFocus: false,
+          onFocusChange: (v) => _update(() => _focused = v),
+          child: NotificationListener<ScrollNotification>(
+            onNotification: _onScroll,
+            child: widget.child,
+          ),
         ),
       ),
     );

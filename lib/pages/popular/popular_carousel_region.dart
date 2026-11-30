@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/pages/menu/route_visibility.dart';
+import 'package:kazumi/pages/popular/carousel_cruise_activity.dart';
 import 'package:kazumi/pages/popular/popular_carousel_floor.dart';
 import 'package:kazumi/pages/popular/popular_carousel_strip.dart';
 
@@ -36,6 +37,8 @@ class _PopularCarouselRegionState extends State<PopularCarouselRegion>
   final List<bool> _visibleRows = List.filled(_rowCount, false);
   final List<GlobalKey> _rowKeys = List.generate(_rowCount, (_) => GlobalKey());
   final List<Timer?> _resetTimers = List<Timer?>.filled(_rowCount, null);
+  final List<CarouselCruiseScrollActivity?> _cruiseActivities =
+      List<CarouselCruiseScrollActivity?>.filled(_rowCount, null);
   final Set<int> _interactingRows = <int>{};
   final Set<int> _resettingRows = <int>{};
 
@@ -142,6 +145,10 @@ class _PopularCarouselRegionState extends State<PopularCarouselRegion>
     for (final t in _resetTimers) {
       t?.cancel();
     }
+    for (var i = 0; i < _rowCount; i++) {
+      _cruiseActivities[i]?.detachForDispose();
+      _cruiseActivities[i] = null;
+    }
     for (final c in _controllers) {
       c.dispose();
     }
@@ -185,7 +192,10 @@ class _PopularCarouselRegionState extends State<PopularCarouselRegion>
       for (var i = 0; i < _rowCount; i++) {
         final row = _rowKeys[i].currentContext?.findRenderObject();
         final visible = row is RenderBox && row.hasSize && _isVisible(row);
-        if (_visibleRows[i] && !visible) _cancelRowReset(i);
+        if (_visibleRows[i] && !visible) {
+          _stopRowCruise(i);
+          _cancelRowReset(i);
+        }
         _visibleRows[i] = visible;
       }
       _seedOffsets();
@@ -227,12 +237,51 @@ class _PopularCarouselRegionState extends State<PopularCarouselRegion>
         _ticker.stop();
         _lastTick = null;
       }
+      _stopAllRowCruises();
       _cancelAllPendingResets(notify: notify);
+    }
+  }
+
+  void _stopRowCruise(int row) {
+    final activity = _cruiseActivities[row];
+    _cruiseActivities[row] = null;
+    activity?.stop();
+  }
+
+  void _stopAllRowCruises() {
+    for (var i = 0; i < _rowCount; i++) {
+      _stopRowCruise(i);
+    }
+  }
+
+  void _advanceRowCruise(int row, ScrollController c, double next) {
+    var activity = _cruiseActivities[row];
+    if (activity == null || !activity.isActive) {
+      _cruiseActivities[row] = null;
+      // Do not interrupt another active scroll (e.g. fling or animateTo).
+      if (c.position.isScrollingNotifier.value) return;
+      activity = startCarouselCruise(
+        c,
+        onDisposed: (ended) {
+          if (identical(_cruiseActivities[row], ended)) {
+            _cruiseActivities[row] = null;
+          }
+        },
+      );
+      if (activity == null) {
+        c.jumpTo(next);
+        return;
+      }
+      _cruiseActivities[row] = activity;
+    }
+    if (!activity.advanceTo(next)) {
+      _stopRowCruise(row);
     }
   }
 
   void _onRowInteractionStart(int row) {
     _interactingRows.add(row);
+    _stopRowCruise(row);
     _cancelRowReset(row);
   }
 
@@ -280,15 +329,19 @@ class _PopularCarouselRegionState extends State<PopularCarouselRegion>
       if (!_canScrollRow(i) ||
           _interactingRows.contains(i) ||
           _resettingRows.contains(i)) {
+        if (_cruiseActivities[i] != null) {
+          _stopRowCruise(i);
+        }
         continue;
       }
       final c = _controllers[i];
       final max = c.position.maxScrollExtent;
       final next = c.offset + _speeds[i] * dt;
       if (next >= max - 0.5) {
+        _stopRowCruise(i);
         _startRowReset(i, c);
       } else {
-        c.jumpTo(next);
+        _advanceRowCruise(i, c, next);
       }
     }
   }

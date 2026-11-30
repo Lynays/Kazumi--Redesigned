@@ -330,6 +330,102 @@ void main() {
         expect(t.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'emits 0 horizontal start/end notifications during 60 steady cruise frames and pauses during vertical scroll',
+      (t) async {
+        t.view.physicalSize = const Size(1280, 800);
+        t.view.devicePixelRatio = 1.0;
+        addTearDown(t.view.reset);
+
+        final controller = CategoryController(
+          tags: defaultAnimeTags,
+          mirrorEnabledProvider: () => true,
+          pageFetcher: ({
+            required tag,
+            required limit,
+            required offset,
+            required useMirror,
+          }) async {
+            final base = defaultAnimeTags.indexOf(tag) * 100;
+            return CategoryPageResult(
+              items: List.generate(30, (i) => _item(base + i + 1, tag)),
+              rawCount: 30,
+              failed: false,
+            );
+          },
+        );
+        addTearDown(controller.dispose);
+        controller.openCategoryOverview();
+
+        var starts = 0;
+        var updates = 0;
+        var ends = 0;
+        var recording = false;
+
+        await t.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(brightness: Brightness.dark, useMaterial3: true),
+            home: Scaffold(
+              body: NotificationListener<ScrollNotification>(
+                onNotification: (n) {
+                  if (recording && n.metrics.axis == Axis.horizontal) {
+                    if (n is ScrollStartNotification) starts++;
+                    if (n is ScrollUpdateNotification) updates++;
+                    if (n is ScrollEndNotification) ends++;
+                  }
+                  return false;
+                },
+                child: CategoryOverviewView(
+                  controller: controller,
+                  viewportHeight: 800,
+                ),
+              ),
+            ),
+          ),
+        );
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 50));
+        await t.pump(const Duration(milliseconds: 50));
+
+        const frameStep = Duration(microseconds: 16667);
+        for (var i = 0; i < 5; i++) {
+          await t.pump(frameStep);
+        }
+
+        recording = true;
+        for (var i = 0; i < 60; i++) {
+          await t.pump(frameStep);
+        }
+        recording = false;
+
+        expect(starts, 0);
+        expect(ends, 0);
+        expect(updates, greaterThanOrEqualTo(180));
+
+        // Vertical drag pauses horizontal cruise while scrolling, then resumes cleanly.
+        final firstStrip = t.widget<PopularCarouselStrip>(
+          find.byType(PopularCarouselStrip).first,
+        );
+        final vScroll = find.byKey(const ValueKey('category-overview-scroll'));
+        final vGesture = await t.startGesture(t.getCenter(vScroll));
+        await vGesture.moveBy(const Offset(0, -40));
+        await t.pump();
+        final pausedHorizontal = firstStrip.controller.offset;
+        for (var i = 0; i < 4; i++) {
+          await t.pump(const Duration(milliseconds: 30));
+        }
+        expect(firstStrip.controller.offset, pausedHorizontal);
+        await vGesture.up();
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 300));
+        for (var i = 0; i < 6; i++) {
+          await t.pump(const Duration(milliseconds: 30));
+        }
+        expect(firstStrip.controller.offset, greaterThan(pausedHorizontal));
+        expect(t.takeException(), isNull);
+      },
+    );
   });
 }
 
