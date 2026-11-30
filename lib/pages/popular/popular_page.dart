@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:kazumi/bean/card/bangumi_card.dart';
 import 'package:kazumi/bean/widget/bangumi_mirror_error_widget.dart';
+import 'package:kazumi/bean/widget/empty_state_widget.dart';
+import 'package:kazumi/bean/widget/state_presentation.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/pages/popular/category_controller.dart';
 import 'package:kazumi/pages/popular/category_detail_view.dart';
@@ -32,11 +34,21 @@ class _PopularPageState extends State<PopularPage> {
   static const double _progressHeight = 4;
 
   late final ScrollController scrollController;
-  late final ReactionDisposer _tagReactionDisposer;
+  late ReactionDisposer _tagReactionDisposer;
   PopularBrowseMode? _lastBrowseMode;
 
   PopularController get popularController => widget.controller;
   CategoryController? get categoryController => widget.categoryController;
+
+  ReactionDisposer _bindTagReaction() => reaction<String>(
+    (_) => popularController.currentTag,
+    (_) {
+      popularController.scrollOffset = 0.0;
+      if (scrollController.hasClients) {
+        scrollController.jumpTo(0);
+      }
+    },
+  );
 
   @override
   void initState() {
@@ -45,15 +57,7 @@ class _PopularPageState extends State<PopularPage> {
       initialScrollOffset: popularController.scrollOffset,
     );
     scrollController.addListener(scrollListener);
-    _tagReactionDisposer = reaction<String>(
-      (_) => popularController.currentTag,
-      (_) {
-        popularController.scrollOffset = 0.0;
-        if (scrollController.hasClients) {
-          scrollController.jumpTo(0);
-        }
-      },
-    );
+    _tagReactionDisposer = _bindTagReaction();
     _lastBrowseMode = categoryController?.browseState.value.mode;
     categoryController?.browseState.addListener(_onBrowseStateChanged);
     popularController.attachTrendView();
@@ -61,7 +65,7 @@ class _PopularPageState extends State<PopularPage> {
         (categoryController == null ||
             categoryController!.browseState.value.mode ==
                 PopularBrowseMode.home)) {
-      _loadTrend();
+      unawaited(popularController.ensureTrendLoaded());
     }
   }
 
@@ -74,6 +78,18 @@ class _PopularPageState extends State<PopularPage> {
       );
       _lastBrowseMode = widget.categoryController?.browseState.value.mode;
       widget.categoryController?.browseState.addListener(_onBrowseStateChanged);
+    }
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.detachTrendView();
+      _tagReactionDisposer();
+      _tagReactionDisposer = _bindTagReaction();
+      widget.controller.attachTrendView();
+      if (widget.controller.currentTag.isEmpty &&
+          (widget.categoryController == null ||
+              widget.categoryController!.browseState.value.mode ==
+                  PopularBrowseMode.home)) {
+        unawaited(widget.controller.ensureTrendLoaded());
+      }
     }
   }
 
@@ -93,12 +109,8 @@ class _PopularPageState extends State<PopularPage> {
         nextMode == PopularBrowseMode.home &&
         _lastBrowseMode != PopularBrowseMode.home;
     _lastBrowseMode = nextMode;
-    if (enteredHome &&
-        popularController.currentTag.isEmpty &&
-        popularController.trendList.isEmpty &&
-        !popularController.isLoadingMore &&
-        !popularController.isTimeOut) {
-      unawaited(_loadTrend());
+    if (enteredHome && popularController.currentTag.isEmpty) {
+      unawaited(popularController.ensureTrendLoaded());
     }
   }
 
@@ -226,9 +238,9 @@ class _PopularPageState extends State<PopularPage> {
           child: BangumiMirrorErrorWidget(
             onRetry: () {
               if (popularController.currentTag.isEmpty) {
-                popularController.queryBangumiByTrend(type: 'init');
+                unawaited(popularController.ensureTrendLoaded());
               } else {
-                popularController.queryBangumiByTag();
+                unawaited(popularController.queryBangumiByTag());
               }
             },
             onSettingsReturned: () {
@@ -245,6 +257,24 @@ class _PopularPageState extends State<PopularPage> {
         observerContext,
         popularController.bangumiList,
         viewportWidth,
+      );
+    }
+    if (popularController.isTrendEmpty) {
+      return SliverFillRemaining(
+        hasScrollBody: false,
+        child: GeneralEmptyState(
+          icon: Icons.live_tv_outlined,
+          title: '暂无热门推荐',
+          actions: [
+            StateActionButton.tonal(
+              onPressed: () => unawaited(
+                popularController.queryBangumiByTrend(type: 'init'),
+              ),
+              icon: Icons.refresh_rounded,
+              text: '刷新',
+            ),
+          ],
+        ),
       );
     }
     return SliverToBoxAdapter(
@@ -292,8 +322,4 @@ class _PopularPageState extends State<PopularPage> {
       ),
     );
   }
-
-  Future<void> _loadTrend() => popularController.queryBangumiByTrend(
-    type: popularController.trendList.isEmpty ? 'init' : 'add',
-  );
 }

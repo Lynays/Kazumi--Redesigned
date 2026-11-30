@@ -348,6 +348,313 @@ void main() {
       expect(submits.single.query, '魔法少女小圆');
       expect(t.takeException(), isNull);
     });
+
+    testWidgets(
+      'updates overlay panel and barrier cutout on same frame when window resizes',
+      (t) async {
+        final repo = _FakeSearchHistoryRepository([
+          SearchHistory('葬送的芙莉莲', 100),
+        ]);
+
+        await _pumpSearchBar(
+          t,
+          repo: repo,
+          size: const Size(1280, 800),
+          alignment: Alignment.topCenter,
+          barWidth: 460,
+          onSubmit: (_) {},
+        );
+
+        final barFinder = find.byType(CinemaSearchBar);
+        final inputFinder = find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.hintText == '搜索番剧名称',
+        );
+        await t.tap(inputFinder);
+        await t.pumpAndSettle();
+
+        final oldAnchor = t.getRect(barFinder);
+        final oldPrimary = t.getRect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+        );
+        expect(oldPrimary.left, closeTo(oldAnchor.left, 1.0));
+
+        // Continuous resize down, up, and back down while overlay stays open.
+        for (final nextSize in const [
+          Size(1120, 760),
+          Size(900, 700),
+          Size(1360, 860),
+          Size(900, 700),
+        ]) {
+          t.view.physicalSize = nextSize;
+          await t.pump();
+
+          final newAnchor = t.getRect(barFinder);
+          final expected = computeCinemaSearchOverlayLayout(
+            anchorRect: newAnchor,
+            viewport: nextSize,
+          );
+          final actualPrimary = t.getRect(
+            find.byKey(const ValueKey('cinema-search-primary-panel')),
+          );
+          expect(actualPrimary.left, closeTo(expected.primaryRect.left, 1.0));
+          expect(actualPrimary.top, closeTo(expected.primaryRect.top, 1.0));
+          expect(actualPrimary.width, closeTo(expected.primaryRect.width, 1.0));
+        }
+
+        // Tap inside the new search bar rect but strictly outside the old rect.
+        final shrunkAnchor = t.getRect(barFinder);
+        expect(shrunkAnchor.left, lessThan(oldAnchor.left - 80));
+        final insideNewOutsideOld = Offset(
+          shrunkAnchor.left + 64,
+          shrunkAnchor.center.dy,
+        );
+        expect(oldAnchor.contains(insideNewOutsideOld), isFalse);
+        await t.tapAt(insideNewOutsideOld);
+        await t.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+          findsOneWidget,
+        );
+        await t.enterText(inputFinder, '孤独摇滚');
+        await t.pump();
+        expect(t.widget<TextField>(inputFinder).controller!.text, '孤独摇滚');
+
+        // Tapping outside both new anchor and panels dismisses the overlay.
+        await t.tapAt(const Offset(16, 650));
+        await t.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+          findsNothing,
+        );
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'preserves uncommitted filter draft across wide -> narrow -> wide transitions and discards cancelled draft',
+      (t) async {
+        final repo = _FakeSearchHistoryRepository(const []);
+        final submits = <CinemaSearchSubmit>[];
+
+        await _pumpSearchBar(
+          t,
+          repo: repo,
+          size: const Size(1400, 900),
+          alignment: Alignment.topCenter,
+          barWidth: 460,
+          onSubmit: submits.add,
+        );
+
+        final mainInput = find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.hintText == '搜索番剧名称',
+        );
+        final customTagInput = find.byKey(
+          const PageStorageKey('custom-tag-input'),
+        );
+
+        await t.tap(mainInput);
+        await t.pumpAndSettle();
+        await t.tap(find.text('按条件查找'));
+        await t.pumpAndSettle();
+
+        // Pick genre tag, toggle hideWatched, and type an uncommitted custom tag.
+        await t.tap(find.text('题材标签'));
+        await t.pumpAndSettle();
+        await t.tap(find.widgetWithText(FilterChip, '日常'));
+        await t.pumpAndSettle();
+        await t.enterText(customTagInput, '音乐');
+        await t.pump();
+
+        await t.dragUntilVisible(
+          find.text('收藏状态'),
+          find.descendant(
+            of: find.byKey(const ValueKey('cinema-search-secondary-panel')),
+            matching: find.byType(ListView),
+          ),
+          const Offset(0, -180),
+        );
+        await t.tap(find.text('收藏状态'));
+        await t.pumpAndSettle();
+        await t.ensureVisible(find.text('隐藏看过的番剧'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('隐藏看过的番剧'));
+        await t.pumpAndSettle();
+
+        // Wide -> narrow (side-by-side -> stacked below).
+        t.view.physicalSize = const Size(700, 800);
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+
+        final narrowPrimary = t.getRect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+        );
+        final narrowSecondary = t.getRect(
+          find.byKey(const ValueKey('cinema-search-secondary-panel')),
+        );
+        expect(narrowSecondary.top, greaterThanOrEqualTo(narrowPrimary.bottom));
+        expect(
+          t.widget<FilterChip>(find.widgetWithText(FilterChip, '日常')).selected,
+          isTrue,
+        );
+        expect(
+          t
+              .widget<SwitchListTile>(
+                find.widgetWithText(SwitchListTile, '隐藏看过的番剧'),
+              )
+              .value,
+          isTrue,
+        );
+        expect(t.widget<TextField>(customTagInput).controller!.text, '音乐');
+
+        // Narrow -> wide (stacked -> side-by-side).
+        t.view.physicalSize = const Size(1400, 900);
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+
+        expect(
+          t.widget<FilterChip>(find.widgetWithText(FilterChip, '日常')).selected,
+          isTrue,
+        );
+        expect(
+          t
+              .widget<SwitchListTile>(
+                find.widgetWithText(SwitchListTile, '隐藏看过的番剧'),
+              )
+              .value,
+          isTrue,
+        );
+        expect(t.widget<TextField>(customTagInput).controller!.text, '音乐');
+
+        // Confirm custom tag and submit.
+        await t.ensureVisible(find.byTooltip('添加标签'));
+        await t.pumpAndSettle();
+        await t.tap(find.byTooltip('添加标签'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('查看结果'));
+        await t.pumpAndSettle();
+
+        expect(submits.length, 1);
+        expect(submits.single.query, 'tag:日常 tag:音乐');
+        expect(submits.single.hideWatched, isTrue);
+        expect(submits.single.autoSubmit, isTrue);
+
+        // Explicit cancel must not leak draft into a subsequent search.
+        await t.tap(mainInput);
+        await t.pumpAndSettle();
+        await t.tap(find.byTooltip('清空输入'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('按条件查找'));
+        await t.pumpAndSettle();
+        await t.tap(find.widgetWithText(FilterChip, '奇幻'));
+        await t.pumpAndSettle();
+        await t.tap(find.byTooltip('关闭'));
+        await t.pumpAndSettle();
+
+        await t.tap(find.text('按条件查找'));
+        await t.pumpAndSettle();
+        expect(
+          t.widget<FilterChip>(find.widgetWithText(FilterChip, '奇幻')).selected,
+          isFalse,
+        );
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'keeps primary and secondary overlay above portrait soft keyboard and keeps custom tag input focused',
+      (t) async {
+        final repo = _FakeSearchHistoryRepository([
+          for (var i = 1; i <= 10; i++) SearchHistory('历史番剧 $i', 1000 - i),
+        ]);
+        final submits = <CinemaSearchSubmit>[];
+
+        await _pumpSearchBar(
+          t,
+          repo: repo,
+          size: const Size(390, 700),
+          alignment: Alignment.topCenter,
+          barWidth: 320,
+          onSubmit: submits.add,
+        );
+
+        final mainInput = find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.hintText == '搜索番剧名称',
+        );
+        await t.tap(mainInput);
+        t.view.viewInsets = const FakeViewPadding(bottom: 320);
+        await t.pumpAndSettle();
+
+        final primaryRectWithKeyboard = t.getRect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+        );
+        expect(primaryRectWithKeyboard.bottom, lessThanOrEqualTo(380));
+
+        // Scroll inside primary history list to reach and tap the 10th entry.
+        await t.dragUntilVisible(
+          find.text('历史番剧 10'),
+          find.descendant(
+            of: find.byKey(const ValueKey('cinema-search-primary-panel')),
+            matching: find.byType(SingleChildScrollView),
+          ),
+          const Offset(0, -140),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.text('历史番剧 10'));
+        await t.pumpAndSettle();
+        expect(submits.length, 1);
+        expect(submits.single.query, '历史番剧 10');
+
+        // Reopen with keyboard dismissed -> panel expands beyond y=380.
+        t.view.viewInsets = FakeViewPadding.zero;
+        await t.tap(mainInput);
+        await t.pumpAndSettle();
+        final primaryRectRestored = t.getRect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+        );
+        expect(primaryRectRestored.bottom, greaterThan(380));
+
+        // Open secondary -> focus custom tag input -> keyboard pops up.
+        await t.tap(find.byTooltip('清空输入'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('按条件查找'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('题材标签'));
+        await t.pumpAndSettle();
+
+        final customTagInput = find.byKey(
+          const PageStorageKey('custom-tag-input'),
+        );
+        await t.ensureVisible(customTagInput);
+        await t.pumpAndSettle();
+        await t.tap(customTagInput);
+        t.view.viewInsets = const FakeViewPadding(bottom: 320);
+        await t.pumpAndSettle();
+
+        final secondaryRectWithKeyboard = t.getRect(
+          find.byKey(const ValueKey('cinema-search-secondary-panel')),
+        );
+        expect(secondaryRectWithKeyboard.bottom, lessThanOrEqualTo(380));
+        expect(t.widget<TextField>(customTagInput).focusNode!.hasFocus, isTrue);
+
+        await t.enterText(customTagInput, '治愈');
+        await t.pumpAndSettle();
+        await t.ensureVisible(find.byTooltip('添加标签'));
+        await t.pumpAndSettle();
+        await t.tap(find.byTooltip('添加标签'));
+        t.view.viewInsets = FakeViewPadding.zero;
+        await t.pumpAndSettle();
+
+        await t.ensureVisible(find.text('查看结果'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('查看结果'));
+        await t.pumpAndSettle();
+
+        expect(submits.length, 2);
+        expect(submits.last.query, 'tag:治愈');
+        expect(t.takeException(), isNull);
+      },
+    );
   });
 }
 
@@ -367,17 +674,19 @@ Future<void> _pumpSearchBar(
   await t.pumpWidget(
     MaterialApp(
       theme: ThemeData(brightness: Brightness.dark, useMaterial3: true),
-      home: Scaffold(
-        body: Padding(
-          padding: const EdgeInsets.only(top: 12, left: 24, right: 24),
-          child: Align(
-            alignment: alignment,
-            child: SizedBox(
-              width: barWidth,
-              child: CinemaSearchBar(
-                historyRepository: repo,
-                onSubmit: onSubmit,
-                onImageSearch: onImageSearch ?? () async => null,
+      home: CinemaOverlayInsetsScope(
+        child: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.only(top: 12, left: 24, right: 24),
+            child: Align(
+              alignment: alignment,
+              child: SizedBox(
+                width: barWidth,
+                child: CinemaSearchBar(
+                  historyRepository: repo,
+                  onSubmit: onSubmit,
+                  onImageSearch: onImageSearch ?? () async => null,
+                ),
               ),
             ),
           ),

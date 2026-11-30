@@ -75,9 +75,14 @@ class _SearchFilterPanelState extends State<SearchFilterPanel> {
   late bool _notShowWatched = widget.initialNotShowWatched;
   late bool _notShowAbandoned = widget.initialNotShowAbandoned;
   final TextEditingController _tagController = TextEditingController();
+  final FocusNode _tagFocusNode = FocusNode();
+  // Preserve TextField focus and composing state when compactScrollFallback
+  // swaps between ListView and SingleChildScrollView as the keyboard animates.
+  final GlobalKey _tagFieldKey = GlobalKey();
 
   @override
   void dispose() {
+    _tagFocusNode.dispose();
     _tagController.dispose();
     super.dispose();
   }
@@ -325,19 +330,23 @@ class _SearchFilterPanelState extends State<SearchFilterPanel> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                TextField(
-                  // Separate scroll offsets from the expansion's boolean state.
-                  key: const PageStorageKey('custom-tag-input'),
-                  controller: _tagController,
-                  textInputAction: TextInputAction.done,
-                  decoration: _fieldDecoration('自定义标签').copyWith(
-                    suffixIcon: IconButton(
-                      tooltip: '添加标签',
-                      onPressed: () => _addTag(_tagController.text),
-                      icon: const Icon(Icons.add_rounded),
+                KeyedSubtree(
+                  key: _tagFieldKey,
+                  child: TextField(
+                    // Separate scroll offsets from the expansion's boolean state.
+                    key: const PageStorageKey('custom-tag-input'),
+                    controller: _tagController,
+                    focusNode: _tagFocusNode,
+                    textInputAction: TextInputAction.done,
+                    decoration: _fieldDecoration('自定义标签').copyWith(
+                      suffixIcon: IconButton(
+                        tooltip: '添加标签',
+                        onPressed: () => _addTag(_tagController.text),
+                        icon: const Icon(Icons.add_rounded),
+                      ),
                     ),
+                    onSubmitted: _addTag,
                   ),
-                  onSubmitted: _addTag,
                 ),
               ],
             ),

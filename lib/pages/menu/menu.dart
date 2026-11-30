@@ -41,7 +41,7 @@ class ScaffoldMenu extends StatefulWidget {
 
 class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
   final _outletKey = GlobalKey<RouterOutletState>();
-  final _searchBarKey = GlobalKey();
+  final _searchBarKey = GlobalKey<CinemaSearchBarState>();
   late final PopularController _popularController =
       widget.popularController ?? inject<PopularController>();
   late final CategoryController _categoryController =
@@ -86,7 +86,17 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
   void didPushNext() => _setCovered(true);
 
   @override
-  void didPopNext() => _setCovered(false);
+  void didPopNext() {
+    _setCovered(false);
+    // Settings reached from a covering page may have switched the Bangumi
+    // source; resync the visible home trend list on return.
+    if (_selectedIndex == 0 &&
+        _categoryController.browseState.value.mode ==
+            PopularBrowseMode.home &&
+        _popularController.currentTag.isEmpty) {
+      unawaited(_popularController.ensureTrendLoaded());
+    }
+  }
 
   void _setCovered(bool value) {
     if (!mounted || _isCovered == value) {
@@ -132,10 +142,7 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
       _popularController.setCurrentTag('');
       _popularController.clearBangumiList();
     }
-    if (_popularController.trendList.isEmpty &&
-        !_popularController.isLoadingMore) {
-      unawaited(_popularController.queryBangumiByTrend(type: 'init'));
-    }
+    unawaited(_popularController.ensureTrendLoaded());
   }
 
   void _selectCategory() {
@@ -180,6 +187,11 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
   }
 
   void _handleSystemBack(BuildContext context) {
+    if (_searchBarKey.currentState?.handleBack() ?? false) {
+      _lastExitPromptAt = null;
+      return;
+    }
+
     if (_outletKey.currentState?.maybePop() ?? false) {
       _lastExitPromptAt = null;
       return;
@@ -225,12 +237,14 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
                 _handleSystemBack(context);
               }
             },
-            child: MediaQuerySizeSelector<bool>(
-              select: (size) => size.height > size.width,
-              builder: (context, isPortrait, _) => _buildShell(
-                context,
-                isPortrait: isPortrait,
-                showCloseButton: showShellCloseButton,
+            child: CinemaOverlayInsetsScope(
+              child: MediaQuerySizeSelector<bool>(
+                select: (size) => size.height > size.width,
+                builder: (context, isPortrait, _) => _buildShell(
+                  context,
+                  isPortrait: isPortrait,
+                  showCloseButton: showShellCloseButton,
+                ),
               ),
             ),
           ),

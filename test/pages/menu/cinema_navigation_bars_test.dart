@@ -170,6 +170,67 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'switches to scrollable compact layout in short heights without overflow and restores pinned layout when height grows',
+      (t) async {
+        CinemaNavTab? lastTapped;
+
+        Future<void> pumpWithHeight(
+          double height, {
+          CinemaNavTab? active,
+        }) async {
+          await t.pumpWidget(
+            MaterialApp(
+              theme: ThemeData(brightness: Brightness.dark, useMaterial3: true),
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    height: height,
+                    child: CinemaSideRail(
+                      activeTab: active,
+                      onTabTap: (tab) => lastTapped = tab,
+                      onHistoryTap: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await t.pumpAndSettle();
+        }
+
+        // Remaining height 150px (844x390 landscape with 240px soft keyboard).
+        await pumpWithHeight(150);
+        expect(t.takeException(), isNull);
+        expect(find.byType(SingleChildScrollView), findsOneWidget);
+        expect(
+          t.getSize(find.byTooltip('历史记录')).height,
+          greaterThanOrEqualTo(48),
+        );
+
+        await t.drag(find.byType(SingleChildScrollView), const Offset(0, -160));
+        await t.pumpAndSettle();
+        await t.tap(find.byTooltip('设置'));
+        await t.pump();
+        expect(lastTapped, CinemaNavTab.settings);
+
+        // Short desktop window without keyboard (180px).
+        await pumpWithHeight(180, active: CinemaNavTab.settings);
+        expect(t.takeException(), isNull);
+        expect(find.byType(SingleChildScrollView), findsOneWidget);
+        expect(find.byIcon(Icons.settings_rounded), findsOneWidget);
+
+        // Normal landscape / keyboard dismissed (390px): restores top/bottom pinned layout.
+        await pumpWithHeight(390, active: CinemaNavTab.settings);
+        expect(t.takeException(), isNull);
+        expect(find.byType(SingleChildScrollView), findsNothing);
+        expect(find.byIcon(Icons.settings_rounded), findsOneWidget);
+        expect(t.getRect(find.byTooltip('历史记录')).top, lessThanOrEqualTo(20));
+        expect(t.getRect(find.byTooltip('设置')).bottom, greaterThanOrEqualTo(360));
+      },
+    );
   });
 
   group('CinemaBottomBar', () {

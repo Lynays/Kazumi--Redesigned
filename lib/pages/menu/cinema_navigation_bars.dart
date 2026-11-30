@@ -23,6 +23,10 @@ class CinemaSideRail extends StatelessWidget {
     required this.onHistoryTap,
   });
 
+  static const double _verticalPadding = 8.0;
+  static const double _buttonHeight = 48.0;
+  static const double _itemGap = 6.0;
+
   final CinemaNavTab? activeTab;
   final ValueChanged<CinemaNavTab> onTabTap;
   final VoidCallback onHistoryTap;
@@ -30,6 +34,28 @@ class CinemaSideRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = CinemaPalette.of(context);
+    final minPinnedHeight =
+        _verticalPadding * 2 +
+        _buttonHeight +
+        CinemaNavTab.values.length * (_buttonHeight + _itemGap);
+    final historyButton = _RailIconButton(
+      tooltip: '历史记录',
+      icon: Icons.history_rounded,
+      selected: false,
+      onTap: onHistoryTap,
+    );
+    final navItems = <Widget>[
+      for (final tab in CinemaNavTab.values) ...[
+        _RailIconButton(
+          tooltip: tab.label,
+          icon: _iconForTab(tab, selected: activeTab == tab),
+          selected: activeTab == tab,
+          onTap: () => onTabTap(tab),
+        ),
+        const SizedBox(height: _itemGap),
+      ],
+    ];
+
     return Material(
       color: palette.railSurface,
       child: Container(
@@ -40,27 +66,39 @@ class CinemaSideRail extends StatelessWidget {
         child: SafeArea(
           right: false,
           child: EmbeddedNativeControlArea(
-            child: Column(
-              children: [
-                const SizedBox(height: 8),
-                _RailIconButton(
-                  tooltip: '历史记录',
-                  icon: Icons.history_rounded,
-                  selected: false,
-                  onTap: onHistoryTap,
-                ),
-                const Spacer(),
-                for (final tab in CinemaNavTab.values) ...[
-                  _RailIconButton(
-                    tooltip: tab.label,
-                    icon: _iconForTab(tab, selected: activeTab == tab),
-                    selected: activeTab == tab,
-                    onTap: () => onTabTap(tab),
-                  ),
-                  const SizedBox(height: 6),
-                ],
-                const SizedBox(height: 8),
-              ],
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                if (!constraints.hasBoundedHeight ||
+                    constraints.maxHeight < minPinnedHeight) {
+                  final compactColumn = Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(height: _verticalPadding),
+                      historyButton,
+                      const SizedBox(height: _itemGap),
+                      ...navItems,
+                      const SizedBox(height: _verticalPadding),
+                    ],
+                  );
+                  if (!constraints.hasBoundedHeight) {
+                    return compactColumn;
+                  }
+                  return SingleChildScrollView(
+                    primary: false,
+                    child: compactColumn,
+                  );
+                }
+
+                return Column(
+                  children: [
+                    const SizedBox(height: _verticalPadding),
+                    historyButton,
+                    const Spacer(),
+                    ...navItems,
+                    const SizedBox(height: _verticalPadding),
+                  ],
+                );
+              },
             ),
           ),
         ),

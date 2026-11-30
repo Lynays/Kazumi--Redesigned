@@ -191,10 +191,12 @@ class BangumiApi {
     return bangumiList;
   }
 
-  static Future<List<BangumiItem>> getBangumiTrendsList(
-      {int type = 2, int limit = 24, int offset = 0}) async {
-    List<BangumiItem> bangumiList = [];
-    var params = <String, dynamic>{
+  static Future<BangumiSearchPage?> getBangumiTrendsPage({
+    int type = 2,
+    int limit = 24,
+    int offset = 0,
+  }) async {
+    final params = <String, dynamic>{
       'type': type,
       'limit': limit,
       'offset': offset,
@@ -204,16 +206,54 @@ class BangumiApi {
         ApiEndpoints.bangumiAPINextDomain + ApiEndpoints.bangumiTrendsNext,
         queryParameters: params,
       );
-      final jsonList = jsonData['data'];
-      for (dynamic jsonItem in jsonList) {
-        if (jsonItem is Map<String, dynamic>) {
-          bangumiList.add(BangumiItem.fromJson(jsonItem['subject']));
+      final jsonList = jsonData is Map ? jsonData['data'] : null;
+      if (jsonList is! List) {
+        return null;
+      }
+      final List<BangumiItem> bangumiList = [];
+      for (var i = 0; i < jsonList.length; i++) {
+        final dynamic jsonItem = jsonList[i];
+        try {
+          if (jsonItem is! Map) {
+            throw const FormatException('Bangumi trend entry must be a map');
+          }
+          final dynamic subject = jsonItem['subject'];
+          if (subject is! Map) {
+            throw const FormatException('Bangumi trend subject must be a map');
+          }
+          bangumiList.add(
+            BangumiItem.fromJson(
+              subject is Map<String, dynamic>
+                  ? subject
+                  : Map<String, dynamic>.from(subject),
+            ),
+          );
+        } catch (e, stackTrace) {
+          KazumiLogger().w(
+            'BangumiApi: skipped malformed trends item at index=$i',
+            error: e,
+            stackTrace: stackTrace,
+          );
         }
       }
+      return BangumiSearchPage(
+        items: bangumiList,
+        rawCount: jsonList.length,
+      );
     } catch (e) {
       KazumiLogger().e('Network: resolve bangumi trends list failed', error: e);
+      return null;
     }
-    return bangumiList;
+  }
+
+  static Future<List<BangumiItem>> getBangumiTrendsList(
+      {int type = 2, int limit = 24, int offset = 0}) async {
+    final page = await getBangumiTrendsPage(
+      type: type,
+      limit: limit,
+      offset: offset,
+    );
+    return page?.items ?? <BangumiItem>[];
   }
 
   static String buildBangumiMirrorPopularPath({
@@ -236,7 +276,6 @@ class BangumiApi {
     int limit = 24,
     int offset = 0,
   }) async {
-    final List<BangumiItem> bangumiList = [];
     try {
       final jsonData = await _client.get(
         ApiEndpoints.bangumiMirrorDomain +
@@ -246,13 +285,34 @@ class BangumiApi {
               offset: offset,
             ),
       );
-      final jsonList = jsonData is List ? jsonData : jsonData['data'];
+      final jsonList = jsonData is List
+          ? jsonData
+          : (jsonData is Map ? jsonData['data'] : null);
       if (jsonList is! List) {
         return null;
       }
-      for (final dynamic jsonItem in jsonList) {
-        if (jsonItem is Map<String, dynamic>) {
-          bangumiList.add(BangumiItem.fromJson(jsonItem));
+      final List<BangumiItem> bangumiList = [];
+      for (var i = 0; i < jsonList.length; i++) {
+        final dynamic jsonItem = jsonList[i];
+        try {
+          if (jsonItem is! Map) {
+            throw const FormatException(
+              'Bangumi mirror popular item must be a map',
+            );
+          }
+          bangumiList.add(
+            BangumiItem.fromJson(
+              jsonItem is Map<String, dynamic>
+                  ? jsonItem
+                  : Map<String, dynamic>.from(jsonItem),
+            ),
+          );
+        } catch (e, stackTrace) {
+          KazumiLogger().w(
+            'BangumiApi: skipped malformed mirror popular item at index=$i',
+            error: e,
+            stackTrace: stackTrace,
+          );
         }
       }
       return BangumiSearchPage(

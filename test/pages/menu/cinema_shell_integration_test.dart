@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
@@ -8,6 +10,7 @@ import 'package:kazumi/bean/appbar/sys_app_bar.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/bangumi/bangumi_tag.dart';
 import 'package:kazumi/modules/search/search_history_module.dart';
+import 'package:kazumi/navigation.dart';
 import 'package:kazumi/pages/menu/cinema_backdrop.dart';
 import 'package:kazumi/pages/menu/cinema_navigation_bars.dart';
 import 'package:kazumi/pages/menu/cinema_search_bar.dart';
@@ -20,6 +23,7 @@ import 'package:kazumi/pages/popular/popular_controller.dart';
 import 'package:kazumi/pages/popular/popular_dashboard.dart';
 import 'package:kazumi/pages/popular/popular_page.dart';
 import 'package:kazumi/repositories/search_history_repository.dart';
+import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/services/platform/desktop_window_config.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/utils/device.dart';
@@ -378,7 +382,679 @@ void main() {
         expect(t.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'reloads home trends from the new source after returning from a covering page where the source was switched',
+      (t) async {
+        var useMirror = false;
+        final popularController = _FakePopularController(
+          mirrorProvider: () => useMirror,
+        );
+        final categoryController = _createFakeCategoryController();
+        addTearDown(categoryController.dispose);
+
+        await _pumpCinemaShell(
+          t,
+          size: const Size(1280, 800),
+          brightness: Brightness.dark,
+          popularController: popularController,
+          categoryController: categoryController,
+          historyRepository: _FakeSearchHistoryRepository(const []),
+        );
+        expect(popularController.trendList.first.id, 1);
+        expect(popularController.trendList.length, 70);
+
+        // Cover the shell, switch source while covered, then return.
+        await t.tap(find.byTooltip('历史记录'));
+        await _settle(t);
+        useMirror = true;
+        await t.binding.handlePopRoute();
+        await _settle(t);
+        await _settle(t);
+
+        expect(popularController.trendSources.last, isTrue);
+        expect(popularController.trendList, isNotEmpty);
+        expect(
+          popularController.trendList.every((e) => e.id > 10000),
+          isTrue,
+        );
+        expect(find.byType(PopularDashboard), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'system back dismisses search overlay layers before routing on timeline, category detail, and home while preserving date picker priority',
+      (t) async {
+        final popularController = _FakePopularController();
+        final categoryController = _createFakeCategoryController();
+        addTearDown(categoryController.dispose);
+        final historyRepo = _FakeSearchHistoryRepository([
+          SearchHistory('葬送的芙莉莲', 100),
+        ]);
+
+        await _pumpCinemaShell(
+          t,
+          size: const Size(1280, 800),
+          brightness: Brightness.dark,
+          popularController: popularController,
+          categoryController: categoryController,
+          historyRepository: historyRepo,
+        );
+
+        final searchInput = find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.hintText == '搜索番剧名称',
+        );
+
+        // 1. Timeline: two backs close secondary -> primary; third navigates to Home.
+        await t.tap(find.byTooltip('时间表'));
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 250));
+        expect(find.text('stub-timeline'), findsOneWidget);
+
+        await t.tap(searchInput);
+        await _settle(t);
+        await t.tap(find.text('按条件查找'));
+        await _settle(t);
+        expect(
+          find.byKey(const ValueKey('cinema-search-secondary-panel')),
+          findsOneWidget,
+        );
+
+        await t.binding.handlePopRoute();
+        await _settle(t);
+        expect(
+          find.byKey(const ValueKey('cinema-search-secondary-panel')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+          findsOneWidget,
+        );
+        expect(find.text('stub-timeline'), findsOneWidget);
+        expect(find.text('再按一次退出应用'), findsNothing);
+
+        await t.binding.handlePopRoute();
+        await _settle(t);
+        expect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+          findsNothing,
+        );
+        expect(find.text('stub-timeline'), findsOneWidget);
+        expect(find.text('再按一次退出应用'), findsNothing);
+
+        await t.binding.handlePopRoute();
+        await _settle(t);
+        expect(find.byType(PopularDashboard), findsOneWidget);
+
+        // 2. CategoryDetail: two backs close panels; third returns to CategoryOverview.
+        await t.tap(find.text('分类'));
+        await _settle(t);
+        await t.tap(find.text('日常').first);
+        await _settle(t);
+        expect(categoryController.mode, PopularBrowseMode.categoryDetail);
+        expect(categoryController.activeTag, '日常');
+
+        await t.tap(searchInput);
+        await _settle(t);
+        await t.tap(find.text('按条件查找'));
+        await _settle(t);
+
+        await t.binding.handlePopRoute();
+        await _settle(t);
+        expect(
+          find.byKey(const ValueKey('cinema-search-secondary-panel')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+          findsOneWidget,
+        );
+        expect(categoryController.mode, PopularBrowseMode.categoryDetail);
+        expect(categoryController.activeTag, '日常');
+
+        await t.binding.handlePopRoute();
+        await _settle(t);
+        expect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+          findsNothing,
+        );
+        expect(categoryController.mode, PopularBrowseMode.categoryDetail);
+        expect(categoryController.activeTag, '日常');
+
+        await t.binding.handlePopRoute();
+        await _settle(t);
+        expect(categoryController.mode, PopularBrowseMode.categoryOverview);
+        expect(find.byType(CategoryOverviewView), findsOneWidget);
+
+        // Step back to Home.
+        await t.binding.handlePopRoute();
+        await _settle(t);
+        expect(find.byType(PopularDashboard), findsOneWidget);
+
+        // 3. Home + DateRangePicker: back/Esc closes only modal route first;
+        //    next two backs close secondary & primary without exit prompt;
+        //    final back shows exit prompt toast.
+        await t.tap(searchInput);
+        await _settle(t);
+        await t.tap(find.text('按条件查找'));
+        await _settle(t);
+
+        await t.tap(find.text('放送时间'));
+        await _settle(t);
+        await t.ensureVisible(find.text('自定义日期'));
+        await _settle(t);
+        await t.tap(find.text('自定义日期'));
+        await _settle(t);
+        expect(find.byType(DateRangePickerDialog), findsOneWidget);
+
+        // System back dismisses only DateRangePickerDialog.
+        await t.binding.handlePopRoute();
+        await _settle(t);
+        expect(find.byType(DateRangePickerDialog), findsNothing);
+        expect(
+          find.byKey(const ValueKey('cinema-search-secondary-panel')),
+          findsOneWidget,
+        );
+
+        // Reopen date picker and verify Esc also dismisses only DateRangePickerDialog.
+        await t.tap(find.text('自定义日期'));
+        await _settle(t);
+        expect(find.byType(DateRangePickerDialog), findsOneWidget);
+        await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _settle(t);
+        expect(find.byType(DateRangePickerDialog), findsNothing);
+        expect(
+          find.byKey(const ValueKey('cinema-search-secondary-panel')),
+          findsOneWidget,
+        );
+
+        // First shell back closes secondary (no exit toast).
+        await t.binding.handlePopRoute();
+        await _settle(t);
+        expect(
+          find.byKey(const ValueKey('cinema-search-secondary-panel')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+          findsOneWidget,
+        );
+        expect(find.text('再按一次退出应用'), findsNothing);
+
+        // Second shell back closes primary (no exit toast).
+        await t.binding.handlePopRoute();
+        await _settle(t);
+        expect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+          findsNothing,
+        );
+        expect(find.text('再按一次退出应用'), findsNothing);
+
+        // Third shell back triggers the exit prompt toast.
+        await t.binding.handlePopRoute();
+        await t.pump();
+        expect(find.text('再按一次退出应用'), findsOneWidget);
+        // Drain KazumiDialog toast timer.
+        await t.pump(const Duration(seconds: 3));
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'resumes partially failed popular trend load via category -> home tap, deduplicates rapid home taps, and preserves existing items',
+      (t) async {
+        var failSecondOnce = true;
+        Completer<void>? resumeGate;
+        final popularController = _FakePopularController(
+          onTrendPage: (offset) async {
+            if (offset == 24 && failSecondOnce) {
+              failSecondOnce = false;
+              return null;
+            }
+            if (offset == 24 && resumeGate != null) {
+              await resumeGate.future;
+            }
+            return _page(List.generate(24, (i) => _item(offset + i + 1)));
+          },
+        );
+        final categoryController = _createFakeCategoryController();
+        addTearDown(categoryController.dispose);
+
+        await _pumpCinemaShell(
+          t,
+          size: const Size(1280, 800),
+          brightness: Brightness.dark,
+          popularController: popularController,
+          categoryController: categoryController,
+          historyRepository: _FakeSearchHistoryRepository(const []),
+        );
+
+        expect(popularController.trendOffsets, [0, 24]);
+        expect(popularController.trendList.length, 24);
+        expect(popularController.isTimeOut, isFalse);
+
+        // Navigate to Category, gate the retry request, then tap '首页'.
+        await t.tap(find.text('分类'));
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 250));
+        expect(find.byType(CategoryOverviewView), findsOneWidget);
+
+        resumeGate = Completer<void>();
+        await t.tap(find.text('首页'));
+        await t.pump();
+
+        // While resuming: existing 24 items remain intact and rapid home taps
+        // must not issue duplicate requests for offset 24.
+        expect(popularController.trendList.length, 24);
+        expect(popularController.trendOffsets, [0, 24, 24]);
+        await t.tap(find.text('首页'));
+        await t.tap(find.text('首页'));
+        await t.pump();
+        expect(popularController.trendOffsets, [0, 24, 24]);
+
+        resumeGate.complete();
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 250));
+
+        expect(popularController.trendOffsets, [0, 24, 24, 48]);
+        expect(popularController.trendList.length, 70);
+        expect(
+          popularController.trendList.map((e) => e.id).toSet().length,
+          70,
+        );
+        expect(find.byType(PopularDashboard), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'resumes partially failed popular trend load when returning from category via system back',
+      (t) async {
+        var failSecondOnce = true;
+        final popularController = _FakePopularController(
+          onTrendPage: (offset) async {
+            if (offset == 24 && failSecondOnce) {
+              failSecondOnce = false;
+              return null;
+            }
+            return _page(List.generate(24, (i) => _item(offset + i + 1)));
+          },
+        );
+        final categoryController = _createFakeCategoryController();
+        addTearDown(categoryController.dispose);
+
+        await _pumpCinemaShell(
+          t,
+          size: const Size(1280, 800),
+          brightness: Brightness.dark,
+          popularController: popularController,
+          categoryController: categoryController,
+          historyRepository: _FakeSearchHistoryRepository(const []),
+        );
+
+        expect(popularController.trendOffsets, [0, 24]);
+        expect(popularController.trendList.length, 24);
+
+        await t.tap(find.text('分类'));
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 250));
+        expect(find.byType(CategoryOverviewView), findsOneWidget);
+
+        await t.binding.handlePopRoute();
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 250));
+
+        expect(popularController.trendOffsets, [0, 24, 24, 48]);
+        expect(popularController.trendList.length, 70);
+        expect(
+          popularController.trendList.map((e) => e.id).toSet().length,
+          70,
+        );
+        expect(find.byType(PopularDashboard), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'shell tracks search overlay geometry across resize and preserves filter draft across landscape <-> portrait switch',
+      (t) async {
+        final popularController = _FakePopularController();
+        final categoryController = _createFakeCategoryController();
+        addTearDown(categoryController.dispose);
+        Uri? lastSearchUri;
+
+        await _pumpCinemaShell(
+          t,
+          size: const Size(1400, 900),
+          brightness: Brightness.dark,
+          popularController: popularController,
+          categoryController: categoryController,
+          historyRepository: _FakeSearchHistoryRepository([
+            SearchHistory('葬送的芙莉莲', 100),
+          ]),
+          onSearchRoute: (uri) => lastSearchUri = uri,
+        );
+
+        final searchBarFinder = find.byType(CinemaSearchBar);
+        final mainInput = find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.hintText == '搜索番剧名称',
+        );
+        await t.tap(mainInput);
+        await _settle(t);
+
+        // Resize desktop shell while primary overlay stays open.
+        final wideBarRect = t.getRect(searchBarFinder);
+        t.view.physicalSize = const Size(900, 700);
+        await t.pump();
+
+        final shrunkBarRect = t.getRect(searchBarFinder);
+        final shrunkPanelRect = t.getRect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+        );
+        expect(shrunkBarRect.left, lessThan(wideBarRect.left - 100));
+        expect(shrunkPanelRect.left, closeTo(shrunkBarRect.left, 1.0));
+
+        // Tap inside new search bar area outside old search bar area -> stays open.
+        final newBarPoint = Offset(
+          shrunkBarRect.left + 64,
+          shrunkBarRect.center.dy,
+        );
+        expect(wideBarRect.contains(newBarPoint), isFalse);
+        await t.tapAt(newBarPoint);
+        await _settle(t);
+        expect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+          findsOneWidget,
+        );
+
+        // Expand back to 1400x900, open secondary filter, fill draft, then
+        // switch to 700x800 (portrait + stacked) and back to 1400x900.
+        t.view.physicalSize = const Size(1400, 900);
+        await _settle(t);
+        await t.tap(find.text('按条件查找'));
+        await _settle(t);
+        await t.tap(find.text('题材标签'));
+        await _settle(t);
+        await t.tap(find.widgetWithText(FilterChip, '日常'));
+        await _settle(t);
+
+        final customTagInput = find.byKey(
+          const PageStorageKey('custom-tag-input'),
+        );
+        await t.enterText(customTagInput, '音乐');
+        await t.pump();
+
+        await t.dragUntilVisible(
+          find.text('收藏状态'),
+          find.descendant(
+            of: find.byKey(const ValueKey('cinema-search-secondary-panel')),
+            matching: find.byType(ListView),
+          ),
+          const Offset(0, -180),
+        );
+        await t.tap(find.text('收藏状态'));
+        await _settle(t);
+        await t.ensureVisible(find.text('隐藏看过的番剧'));
+        await _settle(t);
+        await t.tap(find.text('隐藏看过的番剧'));
+        await _settle(t);
+
+        // Switch 1400x900 (landscape) -> 700x800 (portrait + stacked).
+        t.view.physicalSize = const Size(700, 800);
+        await _settle(t);
+        expect(t.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey('cinema-search-secondary-panel')),
+          findsOneWidget,
+        );
+        expect(
+          t
+              .widget<SwitchListTile>(
+                find.widgetWithText(SwitchListTile, '隐藏看过的番剧'),
+              )
+              .value,
+          isTrue,
+        );
+        await t.dragUntilVisible(
+          find.widgetWithText(FilterChip, '日常'),
+          find.descendant(
+            of: find.byKey(const ValueKey('cinema-search-secondary-panel')),
+            matching: find.byType(ListView),
+          ),
+          const Offset(0, 180),
+        );
+        await _settle(t);
+        expect(
+          t.widget<FilterChip>(find.widgetWithText(FilterChip, '日常')).selected,
+          isTrue,
+        );
+        await t.ensureVisible(customTagInput);
+        await _settle(t);
+        expect(t.widget<TextField>(customTagInput).controller!.text, '音乐');
+
+        // Switch back 700x800 -> 1400x900, confirm custom tag, and submit.
+        t.view.physicalSize = const Size(1400, 900);
+        await _settle(t);
+        expect(
+          t.widget<FilterChip>(find.widgetWithText(FilterChip, '日常')).selected,
+          isTrue,
+        );
+        expect(t.widget<TextField>(customTagInput).controller!.text, '音乐');
+        await t.ensureVisible(find.byTooltip('添加标签'));
+        await _settle(t);
+        await t.tap(find.byTooltip('添加标签'));
+        await _settle(t);
+        await t.tap(find.text('查看结果'));
+        await _settle(t);
+
+        expect(lastSearchUri, isNotNull);
+        expect(lastSearchUri!.queryParameters['query'], 'tag:日常 tag:音乐');
+        expect(lastSearchUri!.queryParameters['hideWatched'], '1');
+        expect(lastSearchUri!.queryParameters['submit'], '1');
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'portrait shell keeps search dropdown above soft keyboard and landscape shell avoids side rail overflow',
+      (t) async {
+        final popularController = _FakePopularController();
+        final categoryController = _createFakeCategoryController();
+        addTearDown(categoryController.dispose);
+        Uri? lastSearchUri;
+
+        await _pumpCinemaShell(
+          t,
+          size: const Size(390, 700),
+          brightness: Brightness.dark,
+          popularController: popularController,
+          categoryController: categoryController,
+          historyRepository: _FakeSearchHistoryRepository([
+            for (var i = 1; i <= 10; i++) SearchHistory('历史条目 $i', 1000 - i),
+          ]),
+          onSearchRoute: (uri) => lastSearchUri = uri,
+        );
+
+        final mainInput = find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.hintText == '搜索番剧名称',
+        );
+        await t.tap(mainInput);
+        t.view.viewInsets = const FakeViewPadding(bottom: 320);
+        await _settle(t);
+
+        final panelRect = t.getRect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+        );
+        expect(panelRect.bottom, lessThanOrEqualTo(380));
+
+        await t.dragUntilVisible(
+          find.text('历史条目 10'),
+          find.descendant(
+            of: find.byKey(const ValueKey('cinema-search-primary-panel')),
+            matching: find.byType(SingleChildScrollView),
+          ),
+          const Offset(0, -140),
+        );
+        await _settle(t);
+        await t.tap(find.text('历史条目 10'));
+        await _settle(t);
+        expect(lastSearchUri?.queryParameters['query'], '历史条目 10');
+
+        // Return to shell, switch to 844x390 landscape with 240px keyboard.
+        t.view.viewInsets = FakeViewPadding.zero;
+        await t.tap(find.byTooltip('Back'));
+        await _settle(t);
+
+        t.view.physicalSize = const Size(844, 390);
+        t.view.viewInsets = const FakeViewPadding(bottom: 240);
+        await _settle(t);
+        expect(t.takeException(), isNull);
+        expect(find.byType(CinemaSideRail), findsOneWidget);
+
+        // Scroll compact side rail to reach and tap '设置'.
+        final railScroll = find.descendant(
+          of: find.byType(CinemaSideRail),
+          matching: find.byType(SingleChildScrollView),
+        );
+        expect(railScroll, findsOneWidget);
+        await t.drag(railScroll, const Offset(0, -160));
+        await _settle(t);
+        await t.tap(find.byTooltip('设置'));
+        await _settle(t);
+        expect(find.text('stub-my'), findsOneWidget);
+
+        // Dismiss keyboard -> rail restores pinned top/bottom layout with Settings active.
+        t.view.viewInsets = FakeViewPadding.zero;
+        await _settle(t);
+        expect(railScroll, findsNothing);
+        expect(find.byIcon(Icons.settings_rounded), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'landscape shell keeps secondary filter panel usable for custom tag input and submit under 240px and 250px soft keyboards',
+      (t) async {
+        final popularController = _FakePopularController();
+        final categoryController = _createFakeCategoryController();
+        addTearDown(categoryController.dispose);
+        final searchUris = <Uri>[];
+
+        await _pumpCinemaShell(
+          t,
+          size: const Size(844, 390),
+          brightness: Brightness.dark,
+          popularController: popularController,
+          categoryController: categoryController,
+          historyRepository: _FakeSearchHistoryRepository([
+            SearchHistory('葬送的芙莉莲', 100),
+          ]),
+          onSearchRoute: searchUris.add,
+        );
+
+        final mainInput = find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.hintText == '搜索番剧名称',
+        );
+        final customTagInput = find.byKey(
+          const PageStorageKey('custom-tag-input'),
+        );
+
+        for (final entry in const [(240.0, '治愈'), (250.0, '悬疑')]) {
+          final (keyboardHeight, customTag) = entry;
+
+          await t.tap(mainInput);
+          await _settle(t);
+          if (find.byTooltip('清空输入').evaluate().isNotEmpty) {
+            await t.tap(find.byTooltip('清空输入'));
+            await _settle(t);
+          }
+          await t.tap(find.text('按条件查找'));
+          await _settle(t);
+          if (customTagInput.evaluate().isEmpty) {
+            await t.tap(find.text('题材标签'));
+            await _settle(t);
+          }
+          await t.ensureVisible(customTagInput);
+          await _settle(t);
+          await t.tap(customTagInput);
+          t.view.viewInsets = FakeViewPadding(bottom: keyboardHeight);
+          await _settle(t);
+
+          expect(t.takeException(), isNull);
+          final secondaryRect = t.getRect(
+            find.byKey(const ValueKey('cinema-search-secondary-panel')),
+          );
+          expect(secondaryRect.height, greaterThanOrEqualTo(60));
+          expect(secondaryRect.bottom, lessThanOrEqualTo(390 - keyboardHeight));
+          expect(
+            t.widget<TextField>(customTagInput).focusNode!.hasFocus,
+            isTrue,
+          );
+
+          // Primary panel collapses to preserve secondary space while keyboard is up.
+          expect(
+            find.byKey(const ValueKey('cinema-search-primary-panel')),
+            findsNothing,
+          );
+
+          // Tap custom tag field, enter text, add tag, and submit while keyboard stays up.
+          await t.ensureVisible(customTagInput);
+          await _settle(t);
+          await t.tap(customTagInput);
+          await _settle(t);
+          await t.enterText(customTagInput, customTag);
+          await _settle(t);
+          await t.ensureVisible(find.byTooltip('添加标签'));
+          await _settle(t);
+          await t.tap(find.byTooltip('添加标签'));
+          await _settle(t);
+          await t.ensureVisible(find.text('查看结果'));
+          await _settle(t);
+          await t.tap(find.text('查看结果'));
+          await _settle(t);
+
+          expect(searchUris.last.queryParameters['query'], 'tag:$customTag');
+          expect(searchUris.last.queryParameters['submit'], '1');
+
+          // Return to shell and dismiss keyboard for next case.
+          t.view.viewInsets = FakeViewPadding.zero;
+          await t.tap(find.byTooltip('Back'));
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 500));
+          expect(t.takeException(), isNull);
+        }
+
+        // Verify dismissing keyboard while secondary is open restores primary panel cleanly.
+        await t.tap(mainInput);
+        await _settle(t);
+        await t.tap(find.text('按条件查找'));
+        await _settle(t);
+        t.view.viewInsets = const FakeViewPadding(bottom: 240);
+        await _settle(t);
+        expect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+          findsNothing,
+        );
+        t.view.viewInsets = FakeViewPadding.zero;
+        await _settle(t);
+        expect(
+          find.byKey(const ValueKey('cinema-search-primary-panel')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('cinema-search-secondary-panel')),
+          findsOneWidget,
+        );
+        expect(t.takeException(), isNull);
+      },
+    );
   });
+}
+
+Future<void> _settle(WidgetTester t) async {
+  await t.pump();
+  await t.pump(const Duration(milliseconds: 300));
 }
 
 Future<void> _pumpCinemaShell(
@@ -479,6 +1155,7 @@ Future<void> _pumpCinemaShell(
   await t.pumpWidget(
     ModularApp(
       key: UniqueKey(),
+      navigatorObservers: [rootRouteObserver],
       module: module,
       initialRoute: initialRoute,
       child: Builder(
@@ -520,12 +1197,33 @@ CategoryController _createFakeCategoryController() => CategoryController(
 );
 
 class _FakePopularController extends PopularController {
+  _FakePopularController({
+    Future<BangumiSearchPage?> Function(int offset)? onTrendPage,
+    this.mirrorProvider,
+  }) : _onTrendPage = onTrendPage;
+
+  final Future<BangumiSearchPage?> Function(int offset)? _onTrendPage;
+  final bool Function()? mirrorProvider;
+  final List<int> trendOffsets = <int>[];
+  final List<bool> trendSources = <bool>[];
+
   @override
-  Future<List<BangumiItem>> fetchTrendPage({
+  bool get useMirrorTrend => mirrorProvider?.call() ?? super.useMirrorTrend;
+
+  @override
+  Future<BangumiSearchPage?> fetchTrendPage({
     required bool useMirror,
     required int limit,
     required int offset,
-  }) async => List.generate(24, (i) => _item(offset + i + 1));
+  }) {
+    trendOffsets.add(offset);
+    trendSources.add(useMirror);
+    final base = useMirror ? 10000 : 0;
+    return _onTrendPage?.call(offset) ??
+        Future<BangumiSearchPage?>.value(
+          _page(List.generate(24, (i) => _item(base + offset + i + 1))),
+        );
+  }
 
   @override
   Future<List<BangumiItem>> fetchTagPage({
@@ -534,6 +1232,9 @@ class _FakePopularController extends PopularController {
     required int offset,
   }) async => List.generate(24, (i) => _item(1000 + offset + i + 1));
 }
+
+BangumiSearchPage _page(List<BangumiItem> items) =>
+    BangumiSearchPage(items: items, rawCount: items.length);
 
 class _FakeSearchHistoryRepository implements ISearchHistoryRepository {
   _FakeSearchHistoryRepository(List<SearchHistory> initial)

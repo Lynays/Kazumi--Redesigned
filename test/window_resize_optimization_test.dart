@@ -15,6 +15,7 @@ import 'package:kazumi/pages/popular/popular_controller.dart';
 import 'package:kazumi/pages/popular/popular_featured_card.dart';
 import 'package:kazumi/pages/popular/popular_floor_reflection.dart';
 import 'package:kazumi/pages/popular/popular_page.dart';
+import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/utils/image_extension.dart';
 
 void main() {
@@ -677,11 +678,11 @@ class _ResizeObserverSubtree extends StatelessWidget {
 
 class _StubPopularController extends PopularController {
   @override
-  Future<List<BangumiItem>> fetchTrendPage({
+  Future<BangumiSearchPage?> fetchTrendPage({
     required bool useMirror,
     required int limit,
     required int offset,
-  }) async => const <BangumiItem>[];
+  }) async => const BangumiSearchPage(items: <BangumiItem>[], rawCount: 0);
 
   @override
   Future<List<BangumiItem>> fetchTagPage({

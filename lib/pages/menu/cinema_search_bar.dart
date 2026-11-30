@@ -153,6 +153,42 @@ CinemaSearchOverlayLayout computeCinemaSearchOverlayLayout({
   );
 }
 
+/// Captures the unconsumed view bottom inset (soft keyboard height) above a
+/// [Scaffold] and exposes it to descendants such as [CinemaSearchBar]'s overlay
+/// without rebuilding unrelated subtrees during keyboard animations.
+class CinemaOverlayInsetsScope extends StatelessWidget {
+  const CinemaOverlayInsetsScope({super.key, required this.child});
+
+  final Widget child;
+
+  static double? maybeBottomOf(BuildContext context) {
+    return context
+        .dependOnInheritedWidgetOfExactType<_CinemaOverlayInsets>()
+        ?.bottomInset;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _CinemaOverlayInsets(
+      bottomInset: MediaQuery.viewInsetsOf(context).bottom,
+      child: child,
+    );
+  }
+}
+
+class _CinemaOverlayInsets extends InheritedWidget {
+  const _CinemaOverlayInsets({
+    required this.bottomInset,
+    required super.child,
+  });
+
+  final double bottomInset;
+
+  @override
+  bool updateShouldNotify(_CinemaOverlayInsets oldWidget) =>
+      bottomInset != oldWidget.bottomInset;
+}
+
 class CinemaSearchBar extends StatefulWidget {
   const CinemaSearchBar({
     super.key,
@@ -160,19 +196,20 @@ class CinemaSearchBar extends StatefulWidget {
     required this.onSubmit,
     required this.onImageSearch,
     this.hintText = '搜索番剧名称',
+    this.overlayBottomInset,
   });
 
   final ISearchHistoryRepository historyRepository;
   final ValueChanged<CinemaSearchSubmit> onSubmit;
   final Future<String?> Function() onImageSearch;
   final String hintText;
+  final double? overlayBottomInset;
 
   @override
-  State<CinemaSearchBar> createState() => _CinemaSearchBarState();
+  State<CinemaSearchBar> createState() => CinemaSearchBarState();
 }
 
-class _CinemaSearchBarState extends State<CinemaSearchBar> {
-  final _anchorKey = GlobalKey();
+class CinemaSearchBarState extends State<CinemaSearchBar> {
   final _overlayController = OverlayPortalController();
   final _textController = TextEditingController();
   final _focusNode = FocusNode();
@@ -183,7 +220,7 @@ class _CinemaSearchBarState extends State<CinemaSearchBar> {
   bool _managingHistory = false;
   bool _keyboardRegistered = false;
   bool _wasCovered = false;
-  Size? _lastViewportSize;
+  GlobalKey? _secondaryPanelKey;
 
   @override
   void initState() {
@@ -235,22 +272,36 @@ class _CinemaSearchBarState extends State<CinemaSearchBar> {
     _keyboardRegistered = false;
   }
 
-  bool _handleKeyEvent(KeyEvent event) {
+  /// Dismisses the topmost open search overlay layer (secondary filter panel
+  /// first, then primary dropdown) and returns whether back was consumed.
+  bool handleBack() {
     if (!mounted || !_primaryOpen) return false;
-    if (event is! KeyDownEvent ||
-        event.logicalKey != LogicalKeyboardKey.escape) {
-      return false;
-    }
-    // Let modal routes (e.g. dropdown menus or date range picker) handle Esc first.
-    if (!(ModalRoute.of(context)?.isCurrent ?? true)) {
+    // Let modal routes (e.g. dropdown menus or date range picker) handle back/Esc first.
+    if (!(ModalRoute.isCurrentOf(context) ?? true)) {
       return false;
     }
     if (_secondaryOpen) {
-      setState(() => _secondaryOpen = false);
+      _setSecondaryOpen(false);
       return true;
     }
     _closeAll(unfocus: true);
     return true;
+  }
+
+  void _setSecondaryOpen(bool open) {
+    if (_secondaryOpen == open) return;
+    setState(() {
+      _secondaryOpen = open;
+      _secondaryPanelKey = open ? GlobalKey() : null;
+    });
+  }
+
+  bool _handleKeyEvent(KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.escape) {
+      return false;
+    }
+    return handleBack();
   }
 
   void _onFocusChanged() {
@@ -286,11 +337,15 @@ class _CinemaSearchBarState extends State<CinemaSearchBar> {
       _focusNode.unfocus();
     }
     if (!mounted) return;
-    if (_primaryOpen || _secondaryOpen || _managingHistory) {
+    if (_primaryOpen ||
+        _secondaryOpen ||
+        _managingHistory ||
+        _secondaryPanelKey != null) {
       setState(() {
         _primaryOpen = false;
         _secondaryOpen = false;
         _managingHistory = false;
+        _secondaryPanelKey = null;
       });
     }
   }
@@ -304,7 +359,7 @@ class _CinemaSearchBarState extends State<CinemaSearchBar> {
       // Dismiss soft keyboard on narrow viewports so the filter panel has room.
       _focusNode.unfocus();
     }
-    setState(() => _secondaryOpen = nextOpen);
+    _setSecondaryOpen(nextOpen);
   }
 
   void _clearInput() {
@@ -385,41 +440,19 @@ class _CinemaSearchBarState extends State<CinemaSearchBar> {
     });
   }
 
-  Rect _resolveAnchorRect(BuildContext context, Size viewport) {
-    final anchorObject = _anchorKey.currentContext?.findRenderObject();
-    final overlayObject = Overlay.maybeOf(context)?.context.findRenderObject();
-    if (anchorObject is RenderBox &&
-        anchorObject.attached &&
-        anchorObject.hasSize) {
-      final ancestor = overlayObject is RenderBox && overlayObject.attached
-          ? overlayObject
-          : null;
-      final offset = anchorObject.localToGlobal(
-        Offset.zero,
-        ancestor: ancestor,
-      );
-      return offset & anchorObject.size;
-    }
-    return Rect.fromLTWH(16, 12, math.min(420, viewport.width - 32), 40);
-  }
+  Widget _buildOverlay(BuildContext context, OverlayChildLayoutInfo info) {
+    final viewport = info.overlaySize;
+    final anchorRect = MatrixUtils.transformRect(
+      info.childPaintTransform,
+      Offset.zero & info.childSize,
+    );
+    final bottomInset = math.max(
+      0.0,
+      widget.overlayBottomInset ??
+          CinemaOverlayInsetsScope.maybeBottomOf(context) ??
+          MediaQuery.viewInsetsOf(context).bottom,
+    );
 
-  Widget _buildOverlay(BuildContext context) {
-    final overlayBox = Overlay.maybeOf(context)?.context.findRenderObject();
-    final viewport = overlayBox is RenderBox && overlayBox.hasSize
-        ? overlayBox.size
-        : MediaQuery.sizeOf(context);
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-
-    if (_lastViewportSize != null && _lastViewportSize != viewport) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _primaryOpen) {
-          setState(() {});
-        }
-      });
-    }
-    _lastViewportSize = viewport;
-
-    final anchorRect = _resolveAnchorRect(context, viewport);
     final layout = computeCinemaSearchOverlayLayout(
       anchorRect: anchorRect,
       viewport: viewport,
@@ -430,63 +463,117 @@ class _CinemaSearchBarState extends State<CinemaSearchBar> {
     final secondaryPanel = _secondaryOpen
         ? _buildSecondaryPanel(context)
         : null;
+    final isStacked =
+        _secondaryOpen &&
+        layout.secondaryPlacement == CinemaSecondaryPlacement.below;
 
     return Stack(
       children: [
         ..._buildCutoutBarrier(anchorRect, viewport),
-        if (_secondaryOpen &&
-            layout.secondaryPlacement == CinemaSecondaryPlacement.below)
-          Positioned(
-            left: layout.stackedLeft,
-            top: layout.primaryRect.top,
-            width: layout.stackedWidth,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: layout.availableBelow),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
+        // Swapping a single keyed child forces deactivation of the old layout
+        // branch before inflating the new branch so GlobalKey reparenting on
+        // SearchFilterPanel never collides across wide <-> narrow transitions.
+        Positioned.fill(
+          key: const ValueKey('cinema-search-panels-layer'),
+          child: isStacked
+              ? _buildStackedPanels(
+                  layout: layout,
+                  primaryPanel: primaryPanel,
+                  secondaryPanel: secondaryPanel!,
+                )
+              : _buildSideBySidePanels(
+                  layout: layout,
+                  primaryPanel: primaryPanel,
+                  secondaryPanel: secondaryPanel,
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStackedPanels({
+    required CinemaSearchOverlayLayout layout,
+    required Widget primaryPanel,
+    required Widget secondaryPanel,
+  }) {
+    const minPrimaryHeight = 68.0;
+    const minSecondaryHeight = 140.0;
+    const stackedGap = 8.0;
+    final showPrimary =
+        layout.availableBelow >=
+        minPrimaryHeight + stackedGap + minSecondaryHeight;
+    final maxPrimaryHeight = showPrimary
+        ? math
+              .min(184.0, math.max(minPrimaryHeight, layout.availableBelow * 0.34))
+              .clamp(0.0, layout.availableBelow - stackedGap - minSecondaryHeight)
+              .toDouble()
+        : 0.0;
+
+    return Stack(
+      key: const ValueKey('cinema-search-panels-stacked'),
+      children: [
+        Positioned(
+          left: layout.stackedLeft,
+          top: layout.primaryRect.top,
+          width: layout.stackedWidth,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: layout.availableBelow),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (showPrimary) ...[
                   ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxHeight: math
-                          .min(
-                            184.0,
-                            math.max(68.0, layout.availableBelow * 0.34),
-                          )
-                          .clamp(0.0, math.max(0.0, layout.availableBelow - 8))
-                          .toDouble(),
-                    ),
+                    key: const ValueKey('cinema-search-primary-stack-slot'),
+                    constraints: BoxConstraints(maxHeight: maxPrimaryHeight),
                     child: primaryPanel,
                   ),
-                  const SizedBox(height: 8),
-                  Flexible(child: secondaryPanel!),
+                  const SizedBox(
+                    key: ValueKey('cinema-search-stack-gap'),
+                    height: stackedGap,
+                  ),
                 ],
-              ),
-            ),
-          )
-        else ...[
-          Positioned(
-            left: layout.primaryRect.left,
-            top: layout.primaryRect.top,
-            width: layout.primaryRect.width,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: layout.primaryRect.height),
-              child: primaryPanel,
+                Flexible(
+                  key: const ValueKey('cinema-search-secondary-stack-slot'),
+                  child: secondaryPanel,
+                ),
+              ],
             ),
           ),
-          if (secondaryPanel != null)
-            Positioned(
-              left: layout.secondaryRect.left,
-              top: layout.secondaryRect.top,
-              width: layout.secondaryRect.width,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: layout.secondaryRect.height,
-                ),
-                child: secondaryPanel,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSideBySidePanels({
+    required CinemaSearchOverlayLayout layout,
+    required Widget primaryPanel,
+    required Widget? secondaryPanel,
+  }) {
+    return Stack(
+      key: const ValueKey('cinema-search-panels-side'),
+      children: [
+        Positioned(
+          left: layout.primaryRect.left,
+          top: layout.primaryRect.top,
+          width: layout.primaryRect.width,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: layout.primaryRect.height),
+            child: primaryPanel,
+          ),
+        ),
+        if (secondaryPanel != null)
+          Positioned(
+            left: layout.secondaryRect.left,
+            top: layout.secondaryRect.top,
+            width: layout.secondaryRect.width,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: layout.secondaryRect.height,
               ),
+              child: secondaryPanel,
             ),
-        ],
+          ),
       ],
     );
   }
@@ -727,12 +814,13 @@ class _CinemaSearchBarState extends State<CinemaSearchBar> {
         context,
         key: const ValueKey('cinema-search-secondary-panel'),
         child: SearchFilterPanel(
+          key: _secondaryPanelKey,
           showDragHandle: false,
           initialState: SearchParser(_textController.text).toFilterState(),
           initialNotShowWatched: false,
           initialNotShowAbandoned: false,
           onApply: _applySecondaryFilters,
-          onClose: () => setState(() => _secondaryOpen = false),
+          onClose: () => _setSecondaryOpen(false),
         ),
       ),
     );
@@ -744,11 +832,10 @@ class _CinemaSearchBarState extends State<CinemaSearchBar> {
     final theme = Theme.of(context);
     final active = _focusNode.hasFocus || _primaryOpen;
 
-    return OverlayPortal(
+    return OverlayPortal.overlayChildLayoutBuilder(
       controller: _overlayController,
       overlayChildBuilder: _buildOverlay,
       child: Container(
-        key: _anchorKey,
         constraints: const BoxConstraints(minHeight: 40),
         decoration: BoxDecoration(
           color: palette.inputFill,
