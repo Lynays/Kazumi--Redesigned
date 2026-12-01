@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:kazumi/pages/popular/category_controller.dart';
 import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/request/core/dio_factory.dart';
 import 'package:kazumi/services/storage/storage.dart';
@@ -109,6 +110,64 @@ void main() {
           type: DioExceptionType.receiveTimeout,
         );
         expect(await BangumiApi.getBangumiMirrorPopularPage(), isNull);
+      },
+    );
+
+    test(
+      'bangumiSearch parses server limit/total and CategoryController paginates past 20 in direct mode',
+      () async {
+        final requestedQuery = <(String? limit, String? offset)>[];
+        adapter.respond = (request) async {
+          final query = request.uri.queryParameters;
+          requestedQuery.add((query['limit'], query['offset']));
+          final requestedLimit = int.parse(query['limit'] ?? '20');
+          final offset = int.parse(query['offset'] ?? '0');
+          const serverCap = 20;
+          const total = 45;
+          final effectiveLimit = requestedLimit > serverCap
+              ? serverCap
+              : requestedLimit;
+          final count = (total - offset).clamp(0, effectiveLimit);
+          return <String, dynamic>{
+            'limit': effectiveLimit,
+            'offset': offset,
+            'total': total,
+            'data': List.generate(count, (i) => _validSubject(offset + i + 1)),
+          };
+        };
+
+        // Direct API call with limit > 20 still records server effectiveLimit & total.
+        final directPage = await BangumiApi.bangumiSearch(
+          '',
+          tags: const ['日常'],
+          limit: 24,
+          offset: 0,
+        );
+        expect(directPage, isNotNull);
+        expect(directPage!.rawCount, 20);
+        expect(directPage.effectiveLimit, 20);
+        expect(directPage.total, 45);
+
+        requestedQuery.clear();
+        final controller = CategoryController();
+        addTearDown(controller.dispose);
+
+        await controller.ensureRowLoaded('日常');
+        expect(controller.feedFor('日常').items.length, 20);
+        expect(controller.feedFor('日常').isExhausted, isFalse);
+
+        await controller.loadMoreDetail('日常');
+        expect(controller.feedFor('日常').items.length, 40);
+        expect(controller.feedFor('日常').isExhausted, isFalse);
+
+        await controller.loadMoreDetail('日常');
+        expect(controller.feedFor('日常').items.length, 45);
+        expect(controller.feedFor('日常').isExhausted, isTrue);
+
+        expect(requestedQuery, [('20', '0'), ('20', '20'), ('20', '40')]);
+
+        adapter.respond = (_) async => <String, dynamic>{'unexpected': true};
+        expect(await BangumiApi.bangumiSearch('test'), isNull);
       },
     );
   });

@@ -19,6 +19,7 @@ import 'package:kazumi/pages/popular/popular_controller.dart';
 import 'package:kazumi/pages/popular/popular_dashboard.dart';
 import 'package:kazumi/pages/popular/popular_page.dart';
 import 'package:kazumi/repositories/search_history_repository.dart';
+import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:logger/logger.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -290,11 +291,14 @@ class _TestPaths extends PathProviderPlatform {
 
 class _FakePopularController extends PopularController {
   @override
-  Future<List<BangumiItem>> fetchTrendPage({
+  Future<BangumiSearchPage?> fetchTrendPage({
     required bool useMirror,
     required int limit,
     required int offset,
-  }) async => List.generate(24, (i) => _item(offset + i + 1));
+  }) async {
+    final items = List.generate(limit, (i) => _item(offset + i + 1));
+    return BangumiSearchPage(items: items, rawCount: items.length);
+  }
 
   @override
   Future<List<BangumiItem>> fetchTagPage({
