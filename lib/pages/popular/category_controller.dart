@@ -95,11 +95,15 @@ class CategoryPageResult {
     required this.items,
     required this.rawCount,
     required this.failed,
+    this.effectiveLimit,
+    this.total,
   });
 
   final List<BangumiItem> items;
   final int rawCount;
   final bool failed;
+  final int? effectiveLimit;
+  final int? total;
 }
 
 typedef CategoryPageFetcher = Future<CategoryPageResult> Function({
@@ -184,6 +188,7 @@ class CategoryController extends ChangeNotifier {
         _pageSize = math.max(1, pageSize);
 
   static const int defaultPageSize = 24;
+  static const int officialSearchMaxPageSize = BangumiApi.bangumiSearchMaxLimit;
 
   final List<String> _tags;
   final CategoryPageFetcher _pageFetcher;
@@ -254,6 +259,8 @@ class CategoryController extends ChangeNotifier {
         items: page.items,
         rawCount: page.rawCount,
         failed: false,
+        effectiveLimit: page.effectiveLimit,
+        total: page.total,
       );
     }
 
@@ -275,6 +282,8 @@ class CategoryController extends ChangeNotifier {
       items: page.items,
       rawCount: page.rawCount,
       failed: false,
+      effectiveLimit: page.effectiveLimit,
+      total: page.total,
     );
   }
 
@@ -527,11 +536,15 @@ class CategoryController extends ChangeNotifier {
     }
   }
 
+  int _requestLimitFor({required bool useMirror}) =>
+      useMirror ? _pageSize : math.min(_pageSize, officialSearchMaxPageSize);
+
   Future<void> _runFetch(String tag) async {
     final useMirror = _mirrorEnabledProvider();
     final feed = _syncAccelerationMode(tag);
     final generation = _feedGenerations[tag] ?? 0;
     final offset = feed.nextRawOffset;
+    final requestedLimit = _requestLimitFor(useMirror: useMirror);
     _inFlightGenerations[tag] = generation;
     _inFlightUseMirror[tag] = useMirror;
 
@@ -544,7 +557,7 @@ class CategoryController extends ChangeNotifier {
     try {
       result = await _pageFetcher(
         tag: tag,
-        limit: _pageSize,
+        limit: requestedLimit,
         offset: offset,
         useMirror: useMirror,
       );
@@ -591,8 +604,17 @@ class CategoryController extends ChangeNotifier {
         final nextRawOffset = latest.nextRawOffset + result.rawCount;
         final nextEmptyPages =
             appended.isEmpty ? latest.consecutiveEmptyPages + 1 : 0;
+        final effectiveLimit =
+            (result.effectiveLimit != null && result.effectiveLimit! > 0)
+                ? math.min(requestedLimit, result.effectiveLimit!)
+                : requestedLimit;
+        final reachedTotal =
+            result.total != null &&
+            result.total! > 0 &&
+            nextRawOffset >= result.total!;
         final exhausted = result.rawCount == 0 ||
-            result.rawCount < _pageSize ||
+            reachedTotal ||
+            result.rawCount < effectiveLimit ||
             nextEmptyPages >= 2;
 
         _feeds[tag] = latest.copyWith(

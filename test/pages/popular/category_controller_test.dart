@@ -512,6 +512,122 @@ void main() {
         controller.dispose();
       },
     );
+
+    test(
+      'clamps official search requests to 20 and paginates past 20 while keeping mirror at 24',
+      () async {
+        var useMirror = false;
+        final requests = <(int limit, int offset, bool useMirror)>[];
+        final controller = CategoryController(
+          mirrorEnabledProvider: () => useMirror,
+          pageFetcher: ({
+            required tag,
+            required limit,
+            required offset,
+            required useMirror,
+          }) async {
+            requests.add((limit, offset, useMirror));
+            if (!useMirror) {
+              const total = 45;
+              final count = (total - offset).clamp(0, limit);
+              return CategoryPageResult(
+                items: List.generate(count, (i) => _item(offset + i + 1)),
+                rawCount: count,
+                failed: false,
+                effectiveLimit: 20,
+                total: total,
+              );
+            }
+            return CategoryPageResult(
+              items: List.generate(limit, (i) => _item(1000 + offset + i + 1)),
+              rawCount: limit,
+              failed: false,
+            );
+          },
+        );
+
+        // Page 1 (overview preload or initial detail load) must NOT exhaust at 20.
+        await controller.ensureRowLoaded('日常');
+        var feed = controller.feedFor('日常');
+        expect(feed.items.length, 20);
+        expect(feed.nextRawOffset, 20);
+        expect(feed.isExhausted, isFalse);
+
+        // Page 2 loads items 21-40.
+        await controller.loadMoreDetail('日常');
+        feed = controller.feedFor('日常');
+        expect(feed.items.length, 40);
+        expect(feed.nextRawOffset, 40);
+        expect(feed.isExhausted, isFalse);
+
+        // Page 3 loads remaining 5 items and marks exhausted at total=45.
+        await controller.loadMoreDetail('日常');
+        feed = controller.feedFor('日常');
+        expect(feed.items.length, 45);
+        expect(feed.nextRawOffset, 45);
+        expect(feed.isExhausted, isTrue);
+
+        // Mirror mode keeps requesting defaultPageSize (24).
+        useMirror = true;
+        await controller.loadMoreDetail('奇幻');
+        expect(controller.feedFor('奇幻').items.length, 24);
+        expect(controller.feedFor('奇幻').isExhausted, isFalse);
+
+        expect(requests, [
+          (20, 0, false),
+          (20, 20, false),
+          (20, 40, false),
+          (24, 0, true),
+        ]);
+
+        controller.dispose();
+      },
+    );
+
+    test(
+      'respects server-clamped effectiveLimit and total boundary without premature exhaustion',
+      () async {
+        final requests = <(int limit, int offset)>[];
+        final controller = CategoryController(
+          mirrorEnabledProvider: () => false,
+          pageFetcher: ({
+            required tag,
+            required limit,
+            required offset,
+            required useMirror,
+          }) async {
+            requests.add((limit, offset));
+            // Simulate a server that clamps limit further down to 15 with exact total=30.
+            const serverCap = 15;
+            const total = 30;
+            final count = (total - offset).clamp(0, serverCap);
+            return CategoryPageResult(
+              items: List.generate(count, (i) => _item(offset + i + 1)),
+              rawCount: count,
+              failed: false,
+              effectiveLimit: serverCap,
+              total: total,
+            );
+          },
+        );
+
+        await controller.loadMoreDetail('搞笑');
+        var feed = controller.feedFor('搞笑');
+        expect(feed.items.length, 15);
+        expect(feed.nextRawOffset, 15);
+        expect(feed.isExhausted, isFalse);
+
+        await controller.loadMoreDetail('搞笑');
+        feed = controller.feedFor('搞笑');
+        expect(feed.items.length, 30);
+        expect(feed.nextRawOffset, 30);
+        expect(feed.isExhausted, isTrue);
+
+        expect(requests, [(20, 0), (20, 15)]);
+
+        controller.dispose();
+      },
+    );
   });
 }
 

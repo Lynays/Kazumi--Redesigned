@@ -21,13 +21,20 @@ class BangumiSearchPage {
   const BangumiSearchPage({
     required this.items,
     required this.rawCount,
+    this.effectiveLimit,
+    this.total,
   });
 
   final List<BangumiItem> items;
   final int rawCount;
+  final int? effectiveLimit;
+  final int? total;
 }
 
 class BangumiApi {
+  /// Official `/v0/search/subjects` clamps requested page sizes above 20.
+  static const int bangumiSearchMaxLimit = 20;
+
   static final BangumiClient _client = BangumiClient.instance;
   static final AsyncRateLimiter _writeRateLimiter =
       AsyncRateLimiter(const Duration(milliseconds: 250));
@@ -414,7 +421,16 @@ class BangumiApi {
             [limit, offset]),
         data: params,
       );
-      final jsonList = jsonData['data'];
+      final jsonList = jsonData is Map ? jsonData['data'] : null;
+      if (jsonList is! List) {
+        return null;
+      }
+      final dynamic rawLimit = jsonData['limit'];
+      final int? effectiveLimit =
+          rawLimit is num && rawLimit > 0 ? rawLimit.toInt() : null;
+      final dynamic rawTotal = jsonData['total'];
+      final int? total =
+          rawTotal is num && rawTotal >= 0 ? rawTotal.toInt() : null;
       for (dynamic jsonItem in jsonList) {
         if (jsonItem is Map<String, dynamic>) {
           try {
@@ -431,6 +447,8 @@ class BangumiApi {
       return BangumiSearchPage(
         items: bangumiList,
         rawCount: jsonList.length,
+        effectiveLimit: effectiveLimit,
+        total: total,
       );
     } catch (e) {
       KazumiLogger().e('Network: unknown search problem', error: e);
